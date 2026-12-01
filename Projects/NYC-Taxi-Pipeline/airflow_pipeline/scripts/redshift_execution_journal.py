@@ -11,6 +11,7 @@ from scripts.redshift_sql_executor import (
     ACTIVE_STATES,
     TERMINAL_STATES,
     ExecutionStopped,
+    validate_transition,
 )
 
 NAMESPACE_ARN = re.compile(
@@ -19,24 +20,8 @@ NAMESPACE_ARN = re.compile(
     r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z"
 )
 
-STATE_ORDER = {
-    "SUBMITTED": 1,
-    "PICKED": 2,
-    "STARTED": 3,
-}
-
-KNOWN_STATES = (
-    ACTIVE_STATES
-    | TERMINAL_STATES
-    | {
-        "PENDING_SUBMIT",
-        "UNKNOWN",
-    }
-)
-
 
 class Journal(Protocol):
-    """Common interface for local and cloud journals."""
 
     def reserve(
         self,
@@ -52,6 +37,7 @@ class Journal(Protocol):
         *,
         statement_id=None,
         detail=None,
+        expected_revision=None,
     ): ...
 
     def get(self, operation_id): ...
@@ -65,30 +51,6 @@ def conditional_failure(error):
     return (
         error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
     )
-
-
-def validate_transition(previous, current):
-
-    if previous not in KNOWN_STATES or current not in KNOWN_STATES:
-        raise ExecutionStopped("Invalid execution state")
-
-    if previous in TERMINAL_STATES:
-        raise ExecutionStopped("Terminal state cannot be overwritten")
-
-    if current == "PENDING_SUBMIT":
-        raise ExecutionStopped("Cannot return to pending submission")
-
-    if previous == "PENDING_SUBMIT":
-
-        if current not in {"SUBMITTED", "UNKNOWN"}:
-            raise ExecutionStopped("Invalid submission transition")
-
-    if (
-        previous in STATE_ORDER
-        and current in STATE_ORDER
-        and STATE_ORDER[current] < STATE_ORDER[previous]
-    ):
-        raise ExecutionStopped("Execution state cannot move backwards")
 
 
 class DynamoDBExecutionJournal:

@@ -33,6 +33,44 @@ class ExecutionStopped(RuntimeError):
     """Execution cannot safely proceed."""
 
 
+STATE_ORDER = {
+    "SUBMITTED": 1,
+    "PICKED": 2,
+    "STARTED": 3,
+}
+
+KNOWN_STATES = (
+    ACTIVE_STATES
+    | TERMINAL_STATES
+    | {
+        "PENDING_SUBMIT",
+        "UNKNOWN",
+    }
+)
+
+
+def validate_transition(previous, current):
+
+    if previous not in KNOWN_STATES or current not in KNOWN_STATES:
+        raise ExecutionStopped("Invalid execution state")
+
+    if previous in TERMINAL_STATES:
+        raise ExecutionStopped("Terminal state cannot be overwritten")
+
+    if current == "PENDING_SUBMIT":
+        raise ExecutionStopped("Cannot return to pending submission")
+
+    if previous == "PENDING_SUBMIT" and current not in {"SUBMITTED", "UNKNOWN"}:
+        raise ExecutionStopped("Invalid submission transition")
+
+    if (
+        previous in STATE_ORDER
+        and current in STATE_ORDER
+        and STATE_ORDER[current] < STATE_ORDER[previous]
+    ):
+        raise ExecutionStopped("Execution state cannot move backwards")
+
+
 def fingerprint(value):
     payload = json.dumps(
         value,
@@ -56,7 +94,11 @@ class ExecutionJournal:
         )
 
         with closing(sqlite3.connect(self.path)) as conn:
+
             with conn:
+
+                conn.execute("BEGIN IMMEDIATE")
+
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS executions (
                         operation_id TEXT PRIMARY KEY,
@@ -65,10 +107,23 @@ class ExecutionJournal:
                         statement_id TEXT,
                         state TEXT NOT NULL,
                         detail TEXT,
+                        revision INTEGER NOT NULL DEFAULT 0,
                         updated_at TEXT NOT NULL
                             DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
+
+                columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(executions)")
+                }
+
+                if "revision" not in columns:
+
+                    conn.execute("""
+                        ALTER TABLE executions
+                        ADD COLUMN revision
+                        INTEGER NOT NULL DEFAULT 0
+                    """)
 
     def reserve(
         self,
@@ -76,11 +131,13 @@ class ExecutionJournal:
         operation_key,
         sql_sha256,
     ):
-        """Record execution intent before calling AWS."""
 
         try:
+
             with closing(sqlite3.connect(self.path)) as conn:
+
                 with conn:
+
                     conn.execute(
                         """
                         INSERT INTO executions (
@@ -112,31 +169,79 @@ class ExecutionJournal:
         *,
         statement_id=None,
         detail=None,
+        expected_revision=None,
     ):
 
         with closing(sqlite3.connect(self.path)) as conn:
+
+            conn.row_factory = sqlite3.Row
+
             with conn:
+
+                conn.execute("BEGIN IMMEDIATE")
+
+                record = conn.execute(
+                    """
+                    SELECT *
+                    FROM executions
+                    WHERE operation_id = ?
+                    """,
+                    (operation_id,),
+                ).fetchone()
+
+                if record is None:
+
+                    raise ExecutionStopped("Journal operation missing")
+
+                revision = record["revision"]
+
+                if expected_revision is not None and revision != expected_revision:
+                    raise ExecutionStopped("Journal revision mismatch")
+
+                validate_transition(
+                    record["state"],
+                    state,
+                )
+
+                previous_id = record["statement_id"]
+
+                if (
+                    previous_id is not None
+                    and statement_id is not None
+                    and previous_id != statement_id
+                ):
+                    raise ExecutionStopped("Statement ID cannot be replaced")
+
+                final_id = statement_id if statement_id is not None else previous_id
+
+                if state in (ACTIVE_STATES | TERMINAL_STATES):
+
+                    if not isinstance(final_id, str) or not final_id:
+                        raise ExecutionStopped("Missing statement ID")
+
                 cursor = conn.execute(
                     """
                     UPDATE executions
                     SET state = ?,
-                        statement_id = COALESCE(
-                            ?, statement_id
-                        ),
+                        statement_id = ?,
                         detail = ?,
+                        revision = revision + 1,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE operation_id = ?
+                      AND revision = ?
                     """,
                     (
                         state,
-                        statement_id,
+                        final_id,
                         detail,
                         operation_id,
+                        revision,
                     ),
                 )
 
                 if cursor.rowcount != 1:
-                    raise ExecutionStopped("Journal operation missing")
+
+                    raise ExecutionStopped("Concurrent journal modification")
 
     def get(self, operation_id):
 
