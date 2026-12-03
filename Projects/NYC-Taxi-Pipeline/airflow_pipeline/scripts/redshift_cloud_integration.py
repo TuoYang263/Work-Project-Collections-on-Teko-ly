@@ -231,9 +231,15 @@ def verify_deployment(
         "Unexpected Redshift network configuration",
     )
 
+    associated_roles = namespace.get("iamRoles", [])
+
+    synced_role = "IamRole(applyStatus=in-sync, " f"iamRoleArn={target.copy_role_arn})"
+
     require(
         namespace.get("defaultIamRoleArn") == target.copy_role_arn
-        and target.copy_role_arn in namespace.get("iamRoles", []),
+        and (
+            target.copy_role_arn in associated_roles or synced_role in associated_roles
+        ),
         "Unexpected COPY role",
     )
 
@@ -243,7 +249,6 @@ def verify_deployment(
 
     for page in paginator.paginate(
         resourceArn=target.workgroup_arn,
-        usageType="serverless-compute",
     ):
 
         limits.extend(page.get("usageLimits", []))

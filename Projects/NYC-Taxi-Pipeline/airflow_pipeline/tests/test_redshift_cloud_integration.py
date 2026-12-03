@@ -611,3 +611,42 @@ def test_failed_reconciliation_blocks_success(runner):
     ):
 
         integration.run_integration(**inputs)
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["in-sync", "adding", "removing"],
+)
+def test_live_copy_role_format(environment, status):
+
+    arn = environment["target"].copy_role_arn
+
+    environment["namespace"]["iamRoles"] = [
+        f"IamRole(applyStatus={status}, iamRoleArn={arn})"
+    ]
+
+    if status == "in-sync":
+
+        result = check_deployment(environment)
+
+        assert result["status"] == "DEPLOYMENT_VERIFIED"
+
+    else:
+
+        with pytest.raises(
+            ExecutionStopped,
+            match="Unexpected COPY role",
+        ):
+
+            check_deployment(environment)
+
+
+def test_usage_limit_query_parameters(environment):
+
+    check_deployment(environment)
+
+    paginator = environment["redshift"].get_paginator.return_value
+
+    paginator.paginate.assert_called_once_with(
+        resourceArn=environment["target"].workgroup_arn,
+    )
