@@ -1,8 +1,8 @@
-# Identify the AWS account used by this Terraform deployment.
 data "aws_caller_identity" "current" {}
 
-# Trust policy: who is allowed to assume the COPY role?
+# Trust policy for the dedicated Redshift COPY role.
 data "aws_iam_policy_document" "redshift_copy_trust" {
+
   statement {
     sid     = "AllowRedshiftAssumeRole"
     effect  = "Allow"
@@ -10,6 +10,7 @@ data "aws_iam_policy_document" "redshift_copy_trust" {
 
     principals {
       type = "Service"
+
       identifiers = [
         "redshift-serverless.amazonaws.com",
         "redshift.amazonaws.com"
@@ -22,7 +23,6 @@ data "aws_iam_policy_document" "redshift_copy_trust" {
       values   = [data.aws_caller_identity.current.account_id]
     }
 
-    # Restrict role assumption to Redshift Serverless workgroups.
     condition {
       test     = "ArnLike"
       variable = "aws:SourceArn"
@@ -32,13 +32,58 @@ data "aws_iam_policy_document" "redshift_copy_trust" {
       ]
     }
   }
+
+  # Enable the verified database-user trust path only after
+  # an actual workgroup identity has been explicitly approved.
+
+  dynamic "statement" {
+
+    for_each = (
+      var.approved_copy_workgroup_id == null
+      ? []
+      : [var.approved_copy_workgroup_id]
+    )
+
+    content {
+      sid     = "AllowApprovedServerlessDatabaseUser"
+      effect  = "Allow"
+      actions = ["sts:AssumeRole"]
+
+      principals {
+        type = "Service"
+
+        identifiers = [
+          "redshift-serverless.amazonaws.com",
+          "redshift.amazonaws.com"
+        ]
+      }
+
+      condition {
+        test     = "StringEquals"
+        variable = "sts:ExternalId"
+
+        values = [
+          format(
+            "arn:aws:redshift:%s:%s:dbuser:serverless-%s-%s/IAMR:NYCV2RuntimeRole",
+            var.aws_region,
+            data.aws_caller_identity.current.account_id,
+            data.aws_caller_identity.current.account_id,
+            statement.value
+          )
+        ]
+      }
+    }
+  }
 }
 
-# IAM role for Redshift COPY operations.
+# Dedicated COPY role with an existing permissions boundary.
 resource "aws_iam_role" "redshift_copy" {
-  name                 = "nyc-v2-redshift-copy"
-  description          = "Read verified NYC V2 serving releases"
-  assume_role_policy   = data.aws_iam_policy_document.redshift_copy_trust.json
+
+  name        = "nyc-v2-redshift-copy"
+  description = "Read verified NYC V2 serving releases"
+
+  assume_role_policy = data.aws_iam_policy_document.redshift_copy_trust.json
+
   permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/NYCV2RedshiftCopyBoundary"
 
   tags = {
@@ -51,7 +96,6 @@ resource "aws_iam_role" "redshift_copy" {
 # Least-privilege S3 permissions for Redshift COPY.
 data "aws_iam_policy_document" "redshift_copy_s3" {
 
-  # Read only objects within the approved serving release.
   statement {
     sid     = "ReadVerifiedServingRelease"
     effect  = "Allow"
@@ -62,7 +106,6 @@ data "aws_iam_policy_document" "redshift_copy_s3" {
     ]
   }
 
-  # Redshift COPY also requires bucket listing permission.
   statement {
     sid     = "ListServingBucket"
     effect  = "Allow"
@@ -74,8 +117,8 @@ data "aws_iam_policy_document" "redshift_copy_s3" {
   }
 }
 
-# Attach S3 permissions to the existing Redshift COPY role.
 resource "aws_iam_role_policy" "redshift_copy_s3" {
+
   name   = "nyc-v2-redshift-copy-s3"
   role   = aws_iam_role.redshift_copy.id
   policy = data.aws_iam_policy_document.redshift_copy_s3.json

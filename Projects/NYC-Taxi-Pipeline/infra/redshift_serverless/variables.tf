@@ -132,3 +132,23 @@ variable "redshift_daily_rpu_hours" {
     error_message = "NYC V2 R3 currently permits 2 RPU-hours per day."
   }
 }
+
+variable "approved_copy_workgroup_id" {
+  description = "Explicitly approved Redshift workgroup ID for COPY role trust."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = (
+      var.approved_copy_workgroup_id == null
+      ? true
+      : can(regex(
+        "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+        var.approved_copy_workgroup_id
+      ))
+    )
+
+    error_message = "The approved workgroup ID must be a valid UUID."
+  }
+}
