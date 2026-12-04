@@ -483,6 +483,22 @@ No claim of zero AWS cost is made.
 Persistent storage and journaling services may continue
 to incur charges after Redshift teardown.
 
+### Preliminary Billing Verification
+
+Verification date: 2026-12-04 18:35 EET.
+
+- Billing period: December 2026.
+- Estimated account total: USD 0.00.
+- Bill status: Pending.
+- Redshift charges: Not yet reported.
+- Observed budget status: Within configured budget.
+
+Final experiment cost remains unconfirmed because
+billing data may be delayed.
+
+This preliminary observation does not block subsequent
+offline development.
+
 ## 12. Evidence Management
 
 The integration evidence includes:
