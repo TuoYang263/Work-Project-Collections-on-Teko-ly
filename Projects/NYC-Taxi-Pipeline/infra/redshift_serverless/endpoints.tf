@@ -17,7 +17,8 @@ resource "aws_vpc_endpoint" "redshift_s3" {
         Principal = "*"
         Action    = ["s3:GetObject"]
         Resource = [
-          "arn:aws:s3:::${var.serving_bucket_name}/serving/releases/*"
+          for release_id in local.serving_release_ids :
+          "arn:aws:s3:::${var.serving_bucket_name}/serving/releases/${release_id}/*"
         ]
       },
       {

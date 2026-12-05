@@ -78,6 +78,38 @@ variable "serving_release_id" {
   }
 }
 
+# Optional second release for controlled publication acceptance.
+variable "additional_serving_release_id" {
+  description = "Additional verified release authorized for Redshift COPY."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = (
+      var.additional_serving_release_id == null
+      ? true
+      : can(regex(
+        "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+        var.additional_serving_release_id
+      ))
+    )
+
+    error_message = "Invalid additional serving release ID."
+  }
+}
+
+locals {
+  serving_release_ids = (
+    var.additional_serving_release_id == null
+    ? [var.serving_release_id]
+    : distinct([
+      var.serving_release_id,
+      var.additional_serving_release_id
+    ])
+  )
+}
+
 # Redshift Serverless namespace configuration.
 variable "redshift_namespace_name" {
   description = "Namespace for NYC V2 serving data."

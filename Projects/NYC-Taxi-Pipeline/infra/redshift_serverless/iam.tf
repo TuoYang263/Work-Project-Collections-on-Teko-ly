@@ -102,7 +102,8 @@ data "aws_iam_policy_document" "redshift_copy_s3" {
     actions = ["s3:GetObject"]
 
     resources = [
-      "arn:aws:s3:::${var.serving_bucket_name}/serving/releases/${var.serving_release_id}/*"
+      for release_id in local.serving_release_ids :
+      "arn:aws:s3:::${var.serving_bucket_name}/serving/releases/${release_id}/*"
     ]
   }
 
