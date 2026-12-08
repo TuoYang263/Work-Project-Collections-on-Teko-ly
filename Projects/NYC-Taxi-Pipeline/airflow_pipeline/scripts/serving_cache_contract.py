@@ -6,7 +6,11 @@ from urllib.parse import urlsplit
 
 from scripts.redshift_copy_plan import build_copy_plan
 from scripts.redshift_publication_plan import build_publication_plan
-from scripts.redshift_publication_coordinator import active_identity
+from scripts.redshift_publication_coordinator import (
+    active_identity,
+    activation_request,
+)
+from scripts.redshift_sql_executor import fingerprint
 from scripts.serving_snapshot_integrity import TABLES, scan_parts
 
 
@@ -29,7 +33,8 @@ def validate_certified_release(
     )
 
     require(
-        publication.get("schema_version") == 1
+        type(publication.get("schema_version")) is int
+        and publication["schema_version"] == 1
         and publication.get("status") == "PUBLISHED_VERIFIED",
         "Release publication is not verified",
     )
@@ -77,6 +82,16 @@ def validate_certified_release(
         reconciliation=reconciliation,
         deployment=deployment,
         expected_active=publication["previous_active"],
+    )
+
+    _, sqls = activation_request(
+        rebuilt,
+        publication["previous_active"],
+    )
+
+    require(
+        publication.get("sql_sha256") == fingerprint(sqls),
+        "Publication SQL fingerprint mismatch",
     )
 
     for key in (
@@ -129,6 +144,9 @@ def validate_certified_release(
         "audit_id": rebuilt["audit_id"],
         "manifest_sha256": rebuilt["manifest_sha256"],
         "plan_sha256": rebuilt["plan_sha256"],
-        "logical_window": rebuilt["logical_window"],
+        "logical_window": {
+            key: rebuilt["logical_window"][key]
+            for key in ("start", "end_exclusive", "anchor")
+        },
         "tables": tables,
     }
