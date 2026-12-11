@@ -1,0 +1,2 @@
+# Additional dependency for the certified-cache serving runtime.
+duckdb==2.0.1
