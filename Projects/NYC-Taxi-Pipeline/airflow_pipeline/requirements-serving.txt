@@ -1,2 +1,13 @@
-# Additional dependency for the certified-cache serving runtime.
+# NYC V2 certified-cache serving runtime
+
+# Embedded query engine
 duckdb==2.0.1
+
+# HTTP serving
+fastapi==0.167.0
+pydantic==2.14.4
+starlette==1.10.0
+uvicorn==0.56.0
+
+# Required by existing certification module imports
+botocore==1.43.113
