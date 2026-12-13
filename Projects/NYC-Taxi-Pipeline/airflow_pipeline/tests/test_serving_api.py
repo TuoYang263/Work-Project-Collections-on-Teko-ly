@@ -276,6 +276,7 @@ def test_http_openapi_contract(tmp_path):
         "/api/v1/trends",
         "/api/v1/zones",
         "/api/v1/operations/summary",
+        "/api/v1/operations/history",
     }
 
     assert set(

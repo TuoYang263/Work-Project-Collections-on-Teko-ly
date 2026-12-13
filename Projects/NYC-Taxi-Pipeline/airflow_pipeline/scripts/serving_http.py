@@ -22,11 +22,24 @@ from scripts.serving_mobility import (
     get_zones,
 )
 
+from scripts.serving_operations_history import (
+    OperationsHistory,
+    load_operations_history,
+)
+
 from scripts.serving_operations import (
     get_operations_summary,
 )
 
 CACHE_ROOT_ENV = "NYC_SERVING_CACHE_ROOT"
+
+OPERATIONS_HISTORY_PATH_ENV = (
+    "NYC_OPERATIONS_HISTORY_PATH"
+)
+
+OPERATIONS_HISTORY_SHA256_ENV = (
+    "NYC_OPERATIONS_HISTORY_SHA256"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +227,9 @@ def _execute_mobility_query(
 
 def create_app(
     cache_root: Path | None = None,
+    *,
+    history_path: Path | None = None,
+    history_sha256: str | None = None,
 ) -> FastAPI:
 
     if cache_root is None:
@@ -232,6 +248,22 @@ def create_app(
     if not root.is_absolute():
         raise ValueError(
             "Cache root must be an absolute path"
+        )
+
+    if history_path is None:
+
+        history_value = os.environ.get(
+            OPERATIONS_HISTORY_PATH_ENV
+        )
+
+        if history_value:
+
+            history_path = Path(history_value)
+
+    if history_sha256 is None:
+
+        history_sha256 = os.environ.get(
+            OPERATIONS_HISTORY_SHA256_ENV
         )
 
     app = FastAPI(
@@ -384,5 +416,52 @@ def create_app(
             root,
             expected_activation_id=expected_activation_id,
         )
+
+    @app.get(
+        "/api/v1/operations/history",
+        response_model=OperationsHistory,
+        responses={
+            503: {
+                "model": ErrorResponse,
+                "description": (
+                    "Historical operations evidence unavailable"
+                ),
+            }
+        },
+    )
+    def operations_history():
+
+        try:
+
+            if (
+                history_path is None
+                or history_sha256 is None
+            ):
+
+                raise ValueError(
+                    "History evidence not configured"
+                )
+
+            return load_operations_history(
+                history_path,
+                expected_sha256=history_sha256,
+            )
+
+        except (
+            ValueError,
+            OSError,
+        ) as error:
+
+            logger.warning(
+                "Operations history unavailable: %s",
+                type(error).__name__,
+            )
+
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Historical operations evidence unavailable"
+                ),
+            ) from error
 
     return app
