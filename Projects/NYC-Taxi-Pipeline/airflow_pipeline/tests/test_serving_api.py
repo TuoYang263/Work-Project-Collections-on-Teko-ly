@@ -273,6 +273,8 @@ def test_http_openapi_contract(tmp_path):
         "/health/live",
         "/health/ready",
         "/api/v1/overview",
+        "/api/v1/trends",
+        "/api/v1/zones",
     }
 
     assert set(
@@ -281,6 +283,20 @@ def test_http_openapi_contract(tmp_path):
         "200",
         "503",
     }
+
+    for endpoint in (
+        "/api/v1/trends",
+        "/api/v1/zones",
+    ):
+
+        assert set(
+            paths[endpoint]["get"]["responses"]
+        ) >= {
+            "200",
+            "409",
+            "422",
+            "503",
+        }
 
 
 def test_app_factory_config(

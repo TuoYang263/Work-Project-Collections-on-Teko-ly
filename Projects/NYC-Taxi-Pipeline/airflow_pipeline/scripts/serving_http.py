@@ -1,21 +1,25 @@
-"""R5.4A: HTTP adapter for the certified-cache serving API."""
+"""R5.4A/B: HTTP adapter for the certified-cache serving API."""
 
 import logging
 import os
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
 import duckdb
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, NonNegativeInt
+from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, FiniteFloat, NonNegativeInt
 
 from scripts.serving_api import get_overview
+from scripts.serving_cache_duckdb import open_serving_session
 
-from scripts.serving_cache_duckdb import (
-    open_serving_session,
+from scripts.serving_mobility import (
+    ActivationChangedError,
+    QueryWindowError,
+    get_trends,
+    get_zones,
 )
 
 
@@ -31,13 +35,7 @@ class LogicalWindow(BaseModel):
     anchor: Literal["PICKUP_DATETIME"]
 
 
-class OverviewMetrics(BaseModel):
-
-    pickup_trip_count: NonNegativeInt
-    dropoff_trip_count: NonNegativeInt
-
-
-class OverviewResponse(BaseModel):
+class ServingResponse(BaseModel):
 
     schema_version: Literal[1]
     serving_mode: Literal["CACHED"]
@@ -46,7 +44,72 @@ class OverviewResponse(BaseModel):
     activation_id: str
 
     logical_window: LogicalWindow
+
+
+class OverviewMetrics(BaseModel):
+
+    pickup_trip_count: NonNegativeInt
+    dropoff_trip_count: NonNegativeInt
+
+
+class OverviewResponse(ServingResponse):
+
     data: OverviewMetrics
+
+
+class MobilityMetrics(BaseModel):
+
+    trip_count: NonNegativeInt
+    total_passengers: NonNegativeInt | None
+
+    estimated_avg_fare: FiniteFloat | None
+    estimated_avg_tip: FiniteFloat | None
+    estimated_avg_distance: FiniteFloat | None
+
+
+class TrendRow(MobilityMetrics):
+
+    bucket_start: datetime
+
+
+class ZoneRow(MobilityMetrics):
+
+    zone_id: int
+
+
+class QueryWindow(BaseModel):
+
+    start: date
+    end_exclusive: date
+
+    average_method: Literal[
+        "TRIP_COUNT_WEIGHTED_ESTIMATE"
+    ]
+
+
+class TrendData(QueryWindow):
+
+    granularity: Literal["hourly", "daily", "weekly"]
+    time_basis: Literal["NYC_LOCAL"]
+
+    rows: list[TrendRow]
+
+
+class ZoneData(QueryWindow):
+
+    zone_type: Literal["pickup", "dropoff"]
+
+    rows: list[ZoneRow]
+
+
+class TrendResponse(ServingResponse):
+
+    data: TrendData
+
+
+class ZoneResponse(ServingResponse):
+
+    data: ZoneData
 
 
 class HealthResponse(BaseModel):
@@ -59,12 +122,7 @@ class ErrorResponse(BaseModel):
     detail: str
 
 
-def _cache_unavailable(
-    error: Exception,
-) -> HTTPException:
-
-    # Do not expose paths, credentials or low-level
-    # errors to clients.
+def _cache_unavailable(error: Exception) -> HTTPException:
 
     logger.warning(
         "Certified cache unavailable: %s",
@@ -77,10 +135,45 @@ def _cache_unavailable(
     )
 
 
+def _execute_mobility_query(
+    query_function,
+    root: Path,
+    **parameters,
+) -> dict:
+
+    try:
+
+        return query_function(
+            root,
+            **parameters,
+        )
+
+    except ActivationChangedError as error:
+
+        raise HTTPException(
+            status_code=409,
+            detail=str(error),
+        ) from error
+
+    except QueryWindowError as error:
+
+        raise HTTPException(
+            status_code=422,
+            detail=str(error),
+        ) from error
+
+    except (
+        ValueError,
+        OSError,
+        duckdb.Error,
+    ) as error:
+
+        raise _cache_unavailable(error) from error
+
+
 def create_app(
     cache_root: Path | None = None,
 ) -> FastAPI:
-    """Construct an independent application with explicit cache configuration."""
 
     if cache_root is None:
 
@@ -110,6 +203,14 @@ def create_app(
             "model": ErrorResponse,
             "description": "Certified cache unavailable",
         }
+    }
+
+    mobility_errors = {
+        **unavailable,
+        409: {
+            "model": ErrorResponse,
+            "description": "Active release changed",
+        },
     }
 
     @app.get(
@@ -163,5 +264,64 @@ def create_app(
         ) as error:
 
             raise _cache_unavailable(error) from error
+
+    @app.get(
+        "/api/v1/trends",
+        response_model=TrendResponse,
+        responses=mobility_errors,
+    )
+    def trends(
+        granularity: Literal[
+            "hourly",
+            "daily",
+            "weekly",
+        ] = "daily",
+        start: date | None = None,
+        end_exclusive: date | None = None,
+        expected_activation_id: str | None = Query(
+            default=None,
+            min_length=64,
+            max_length=64,
+            pattern=r"^[0-9a-f]{64}$",
+        ),
+    ):
+
+        return _execute_mobility_query(
+            get_trends,
+            root,
+            granularity=granularity,
+            start=start,
+            end_exclusive=end_exclusive,
+            expected_activation_id=expected_activation_id,
+        )
+
+    @app.get(
+        "/api/v1/zones",
+        response_model=ZoneResponse,
+        responses=mobility_errors,
+    )
+    def zones(
+        zone_type: Literal[
+            "pickup",
+            "dropoff",
+        ] = "pickup",
+        start: date | None = None,
+        end_exclusive: date | None = None,
+        expected_activation_id: str | None = Query(
+            default=None,
+            min_length=64,
+            max_length=64,
+            pattern=r"^[0-9a-f]{64}$",
+        ),
+    ):
+
+        return _execute_mobility_query(
+            get_zones,
+            root,
+            zone_type=zone_type,
+            start=start,
+            end_exclusive=end_exclusive,
+            expected_activation_id=expected_activation_id,
+        )
 
     return app
