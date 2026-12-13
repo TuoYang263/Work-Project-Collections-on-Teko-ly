@@ -22,6 +22,9 @@ from scripts.serving_mobility import (
     get_zones,
 )
 
+from scripts.serving_operations import (
+    get_operations_summary,
+)
 
 CACHE_ROOT_ENV = "NYC_SERVING_CACHE_ROOT"
 
@@ -106,11 +109,49 @@ class TrendResponse(ServingResponse):
 
     data: TrendData
 
-
 class ZoneResponse(ServingResponse):
 
     data: ZoneData
 
+class OperationsTable(BaseModel):
+
+    table_name: str
+    row_count: NonNegativeInt
+    file_count: NonNegativeInt
+
+
+class OperationsSummaryData(BaseModel):
+
+    evidence_source: Literal["CERTIFIED_CACHE"]
+
+    cache_integrity: Literal["VERIFIED"]
+
+    publication_status: Literal[
+        "VERIFIED_AT_CERTIFICATION"
+    ]
+
+    reconciliation_status: Literal[
+        "VERIFIED_AT_CERTIFICATION"
+    ]
+
+    quality_gate_status: Literal["NOT_AVAILABLE"]
+
+    pipeline_status: Literal["UNKNOWN"]
+
+    live_status_available: Literal[False]
+
+    table_count: NonNegativeInt
+
+    file_count: NonNegativeInt
+
+    total_row_count: NonNegativeInt
+
+    tables: list[OperationsTable]
+
+
+class OperationsSummaryResponse(ServingResponse):
+
+    data: OperationsSummaryData
 
 class HealthResponse(BaseModel):
 
@@ -321,6 +362,26 @@ def create_app(
             zone_type=zone_type,
             start=start,
             end_exclusive=end_exclusive,
+            expected_activation_id=expected_activation_id,
+        )
+
+    @app.get(
+        "/api/v1/operations/summary",
+        response_model=OperationsSummaryResponse,
+        responses=mobility_errors,
+    )
+    def operations_summary(
+        expected_activation_id: str | None = Query(
+            default=None,
+            min_length=64,
+            max_length=64,
+            pattern=r"^[0-9a-f]{64}$",
+        ),
+    ):
+
+        return _execute_mobility_query(
+            get_operations_summary,
+            root,
             expected_activation_id=expected_activation_id,
         )
 
