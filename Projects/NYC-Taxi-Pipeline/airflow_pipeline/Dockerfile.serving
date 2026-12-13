@@ -1,0 +1,39 @@
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
+    HOME=/tmp \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+COPY requirements-serving.txt .
+
+RUN python -m pip install \
+    --no-cache-dir \
+    -r requirements-serving.txt
+
+COPY scripts/__init__.py \
+     scripts/logger.py \
+     scripts/serving_*.py \
+     scripts/redshift_copy_plan.py \
+     scripts/redshift_publication_plan.py \
+     scripts/redshift_publication_coordinator.py \
+     scripts/redshift_sql_executor.py \
+     scripts/redshift_load_coordinator.py \
+     scripts/redshift_reconciliation.py \
+     scripts/redshift_execution_journal.py \
+     /app/scripts/
+
+USER 10001:10001
+
+RUN python -c "from scripts.serving_http import create_app; print('Serving import: PASS')"
+
+EXPOSE 8000
+
+CMD ["python", "-m", "uvicorn", \
+     "scripts.serving_http:create_app", \
+     "--factory", \
+     "--host", "0.0.0.0", \
+     "--port", "8000"]

@@ -1,0 +1,119 @@
+services:
+
+  api:
+
+    image: nyc-v2-serving-api:local
+
+    build:
+      context: ./airflow_pipeline
+      dockerfile: Dockerfile.serving
+
+    user: "${NYC_RUNTIME_UID:?Set runtime UID}:${NYC_RUNTIME_GID:?Set runtime GID}"
+
+    environment:
+      NYC_SERVING_CACHE_ROOT: /data/cache
+
+      NYC_OPERATIONS_HISTORY_PATH: /data/operations_history.json
+
+      NYC_OPERATIONS_HISTORY_SHA256: "${NYC_OPERATIONS_HISTORY_SHA256:?Set history SHA256}"
+
+    volumes:
+
+      - type: bind
+        source: "${NYC_SERVING_CACHE_ROOT:?Set cache root}"
+        target: /data/cache
+        read_only: true
+        bind:
+          create_host_path: false
+
+      - type: bind
+        source: "${NYC_OPERATIONS_HISTORY_PATH:?Set history path}"
+        target: /data/operations_history.json
+        read_only: true
+        bind:
+          create_host_path: false
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+
+    cap_drop:
+      - ALL
+
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=10).close()"
+
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 20s
+
+    networks:
+      - serving_internal
+
+    restart: unless-stopped
+
+
+  frontend:
+
+    image: nyc-v2-serving-frontend:local
+
+    build:
+      context: ./streamlit_app/v2
+      dockerfile: Dockerfile
+
+    environment:
+      NYC_SERVING_API_URL: http://api:8000
+
+    ports:
+      - "127.0.0.1:8502:8501"
+
+    depends_on:
+      api:
+        condition: service_healthy
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+
+    cap_drop:
+      - ALL
+
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=10).close()"
+
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 20s
+
+    networks:
+      - serving_internal
+      - frontend_network
+
+    restart: unless-stopped
+
+
+networks:
+
+  serving_internal:
+    internal: true
+
+  frontend_network:
+    driver: bridge
