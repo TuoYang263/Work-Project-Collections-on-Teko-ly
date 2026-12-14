@@ -4,3 +4,9 @@
 !requirements.txt
 !app.py
 !serving_client.py
+!geo_data.py
+!zone_view.py
+
+!assets/
+!assets/taxi_zones.geojson
+!assets/taxi_zones_metadata.json

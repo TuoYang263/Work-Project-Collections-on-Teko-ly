@@ -1,4 +1,4 @@
-"""R5.5A-1: NYC V2 Mobility Explorer."""
+"""R5.5A-3: NYC V2 Mobility Explorer and Operations Center."""
 
 from datetime import date, timedelta
 
@@ -7,6 +7,7 @@ import plotly.express as px
 import streamlit as st
 
 from serving_client import ServingClient, ServingError
+from zone_view import render_zone_view
 
 
 METRICS = {
@@ -149,13 +150,20 @@ def render_mobility() -> None:
                     "Inconsistent query window."
                 )
 
+        if (
+            zones["data"]["zone_type"] != zone_type
+            or trends["data"]["granularity"] != granularity
+        ):
+
+            raise ServingError(
+                "Inconsistent query selection."
+            )
+
         trend_df = pd.DataFrame(
             trends["data"]["rows"]
         )
 
-        zone_df = pd.DataFrame(
-            zones["data"]["rows"]
-        )
+        zone_rows = zones["data"]["rows"]
 
     except ServingError as error:
 
@@ -210,16 +218,24 @@ def render_mobility() -> None:
             trend_df,
             x="bucket_start",
             y=metric,
+
             labels={
                 "bucket_start": "NYC local time",
                 metric: METRICS[metric],
             },
+
             markers=granularity != "hourly",
         )
 
         figure.update_layout(
             height=390,
-            margin=dict(l=20, r=20, t=20, b=20),
+
+            margin=dict(
+                l=20,
+                r=20,
+                t=20,
+                b=20,
+            ),
         )
 
         st.plotly_chart(
@@ -234,68 +250,14 @@ def render_mobility() -> None:
                 "Boundary weeks may be partial."
             )
 
-    st.subheader(
-        f"{zone_type.title()} zone ranking"
+    render_zone_view(
+        rows=zone_rows,
+        metric=metric,
+        metric_label=METRICS[metric],
+        zone_type=zone_type,
+        start=start,
+        end=end,
     )
-
-    if zone_df.empty:
-
-        st.info(
-            "No zone records for the selected period."
-        )
-
-    else:
-
-        ranked = (
-            zone_df.dropna(subset=[metric])
-            .nlargest(15, metric)
-            .sort_values(metric)
-            .copy()
-        )
-
-        if ranked.empty:
-
-            st.info(
-                "The selected metric is unavailable."
-            )
-
-        else:
-
-            ranked["zone_label"] = (
-                "Zone "
-                + ranked["zone_id"].astype(str)
-            )
-
-            figure = px.bar(
-                ranked,
-                x=metric,
-                y="zone_label",
-                orientation="h",
-                labels={
-                    "zone_label": "Taxi zone",
-                    metric: METRICS[metric],
-                },
-            )
-
-            figure.update_layout(
-                height=500,
-                margin=dict(
-                    l=20, r=20, t=20, b=20
-                ),
-            )
-
-            st.plotly_chart(
-                figure,
-                use_container_width=True,
-            )
-
-        with st.expander("Zone data"):
-
-            st.dataframe(
-                zone_df,
-                use_container_width=True,
-                hide_index=True,
-            )
 
     if metric.startswith("estimated_"):
 
