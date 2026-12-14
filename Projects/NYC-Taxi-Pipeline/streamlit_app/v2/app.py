@@ -306,16 +306,31 @@ def render_mobility() -> None:
         )
 
 
-def render_operations() -> None:
+def evidence_table(
+    records: list,
+    fields: dict,
+) -> pd.DataFrame:
+    """Project only approved public evidence fields."""
 
-    st.header("Platform Operations Center")
+    if not isinstance(records, list):
 
-    st.caption(
-        "Read-only operational evidence. "
-        "Live pipeline monitoring is unavailable."
+        raise ValueError("Invalid evidence records")
+
+    return pd.DataFrame(
+        [
+            {
+                label: record[key]
+                for key, label in fields.items()
+            }
+            for record in records
+        ],
+        columns=list(fields.values()),
     )
 
-    st.subheader("Certified cache status")
+
+def render_certified_cache() -> None:
+
+    st.subheader("Certified Cache & Release")
 
     try:
 
@@ -325,28 +340,122 @@ def render_operations() -> None:
 
         client.release_identity(summary)
 
-        render_release(summary)
+        data = summary["data"]
 
-        st.metric(
-            "Certified Gold tables",
-            summary["data"]["table_count"],
+        if (
+            data["evidence_source"] != "CERTIFIED_CACHE"
+            or data["live_status_available"] is not False
+        ):
+
+            raise ServingError(
+                "Unsupported operations evidence."
+            )
+
+        checks = pd.DataFrame(
+            [
+                {
+                    "Check": "Cache integrity",
+                    "Status": data["cache_integrity"],
+                },
+                {
+                    "Check": "Publication",
+                    "Status": data["publication_status"],
+                },
+                {
+                    "Check": "Reconciliation",
+                    "Status": data["reconciliation_status"],
+                },
+                {
+                    "Check": "Quality gate",
+                    "Status": data["quality_gate_status"],
+                },
+                {
+                    "Check": "Live pipeline status",
+                    "Status": data["pipeline_status"],
+                },
+            ]
         )
 
-        st.success(
-            "Certified cache evidence available."
+        tables = evidence_table(
+            data["tables"],
+            {
+                "table_name": "Gold table",
+                "row_count": "Aggregate rows",
+                "file_count": "Parquet files",
+            },
         )
+
+        table_count = f"{data['table_count']:,}"
+        file_count = f"{data['file_count']:,}"
+        row_count = f"{data['total_row_count']:,}"
 
     except (
         ServingError,
         KeyError,
         TypeError,
+        ValueError,
     ):
 
         st.warning(
             "Certified cache evidence is unavailable."
         )
 
-    st.subheader("Historical operations evidence")
+        return
+
+    render_release(summary)
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Certified Gold tables",
+        table_count,
+    )
+
+    col2.metric(
+        "Parquet files",
+        file_count,
+    )
+
+    col3.metric(
+        "Aggregate rows",
+        row_count,
+    )
+
+    if data["cache_integrity"] == "VERIFIED":
+
+        st.success(
+            "Certified cache integrity verified."
+        )
+
+    else:
+
+        st.warning(
+            "Cache integrity is not verified."
+        )
+
+    st.caption(
+        "Certification evidence does not establish "
+        "current Airflow or Redshift availability."
+    )
+
+    st.dataframe(
+        checks,
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    with st.expander("Certified Gold table inventory"):
+
+        st.dataframe(
+            tables,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+
+def render_historical_evidence() -> None:
+
+    st.subheader("Historical Operations Evidence")
 
     try:
 
@@ -354,37 +463,185 @@ def render_operations() -> None:
             "/api/v1/operations/history"
         )
 
-        st.caption(
-            "Historical snapshot generated at "
-            + history["generated_at"]
+        if (
+            history["schema_version"] != 1
+            or history["evidence_mode"] != "HISTORICAL_SNAPSHOT"
+            or history["live_status_available"] is not False
+        ):
+
+            raise ServingError(
+                "Unsupported historical evidence."
+            )
+
+        runs = evidence_table(
+            history["runs"],
+            {
+                "dag_id": "DAG",
+                "provenance": "Evidence source",
+                "status": "Status",
+                "started_at": "Started at",
+                "finished_at": "Finished at",
+                "failure_stage": "Failure stage",
+                "run_ref": "Run reference",
+            },
         )
 
-        col1, col2, col3 = st.columns(3)
-
-        col1.metric(
-            "Historical runs",
-            len(history["runs"]),
+        publications = evidence_table(
+            history["publication_events"],
+            {
+                "event_type": "Event",
+                "gold_release_id": "Gold release",
+                "publication_status": "Publication",
+                "reconciliation_status": "Reconciliation",
+                "reconciled_table_count": "Reconciled tables",
+                "provenance": "Evidence source",
+                "activation_id": "Activation ID",
+            },
         )
 
-        col2.metric(
-            "Publication events",
-            len(history["publication_events"]),
+        publications.insert(
+            0,
+            "Sequence",
+            range(1, len(publications) + 1),
         )
 
-        col3.metric(
-            "Documented incidents",
-            len(history["documented_incidents"]),
+        incidents = evidence_table(
+            history["documented_incidents"],
+            {
+                "incident_code": "Incident",
+                "recovery_status": "Recovery status",
+                "provenance": "Evidence source",
+                "source_document": "Source document",
+            },
         )
+
+        generated_at = history["generated_at"]
 
     except (
         ServingError,
         KeyError,
         TypeError,
+        ValueError,
     ):
 
         st.warning(
             "Historical operations evidence is unavailable."
         )
+
+        return
+
+    st.caption(
+        f"Historical snapshot generated at {generated_at}"
+    )
+
+    st.caption(
+        "Historical records only — not live monitoring."
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Historical runs",
+        len(runs),
+    )
+
+    col2.metric(
+        "Publication events",
+        len(publications),
+    )
+
+    col3.metric(
+        "Documented incidents",
+        len(incidents),
+    )
+
+    st.subheader("Execution history")
+
+    st.caption(
+        "Observed terminal workflow and test runs. "
+        "Not a complete inventory of pipeline activity."
+    )
+
+    run_filter = st.selectbox(
+        "Run status",
+        ["All", "SUCCEEDED", "FAILED"],
+    )
+
+    if run_filter == "All":
+
+        visible_runs = runs
+
+    else:
+
+        visible_runs = runs[
+            runs["Status"] == run_filter
+        ]
+
+    if visible_runs.empty:
+
+        st.info(
+            "No matching historical runs."
+        )
+
+    else:
+
+        st.dataframe(
+            visible_runs,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.subheader(
+        "Publication & Rollback History"
+    )
+
+    st.caption(
+        "Recorded historical acceptance sequence. "
+        "Not the current active release pointer."
+    )
+
+    st.dataframe(
+        publications,
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.subheader("Documented Incidents")
+
+    st.caption(
+        "Historical acceptance findings and their "
+        "recorded recovery outcomes."
+    )
+
+    if incidents.empty:
+
+        st.info(
+            "No documented incidents in this snapshot."
+        )
+
+    else:
+
+        st.dataframe(
+            incidents,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+
+def render_operations() -> None:
+
+    st.header("Platform Operations Center")
+
+    st.caption(
+        "Read-only operational evidence. "
+        "Live pipeline monitoring is unavailable."
+    )
+
+    render_certified_cache()
+
+    st.divider()
+
+    render_historical_evidence()
 
 
 st.set_page_config(
