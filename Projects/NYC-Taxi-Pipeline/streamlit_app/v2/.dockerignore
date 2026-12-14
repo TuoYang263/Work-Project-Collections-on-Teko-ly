@@ -3,3 +3,4 @@
 !Dockerfile
 !requirements.txt
 !app.py
+!serving_client.py

@@ -21,7 +21,7 @@ RUN groupadd --gid 10001 app && \
         --shell /usr/sbin/nologin \
         app
 
-COPY app.py .
+COPY app.py serving_client.py ./
 
 USER 10001:10001
 
