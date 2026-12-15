@@ -36,6 +36,8 @@ class ServingClient:
     def get_json(
         self,
         endpoint: str,
+        *,
+        timeout: float = 15.0,
         **parameters,
     ) -> dict:
 
@@ -49,7 +51,7 @@ class ServingClient:
 
             with urlopen(
                 url,
-                timeout=15,
+                timeout=timeout,
             ) as response:
 
                 payload = json.load(response)
@@ -118,6 +120,8 @@ class ServingClient:
         self,
         endpoint: str,
         overview: dict,
+        *,
+        timeout: float = 15.0,
         **parameters,
     ) -> dict:
 
@@ -127,6 +131,7 @@ class ServingClient:
 
         response = self.get_json(
             endpoint,
+            timeout=timeout,
             **parameters,
             expected_activation_id=overview["activation_id"],
         )

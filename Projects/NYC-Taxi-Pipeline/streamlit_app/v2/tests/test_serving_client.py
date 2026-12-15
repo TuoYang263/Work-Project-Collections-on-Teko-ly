@@ -146,6 +146,7 @@ def test_pinned_request():
         "/api/v1/trends",
         granularity="daily",
         expected_activation_id="a" * 64,
+        timeout=15.0,
     )
 
 

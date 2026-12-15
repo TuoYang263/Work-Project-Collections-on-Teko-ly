@@ -2,6 +2,8 @@
 
 import unittest
 
+from pathlib import Path
+
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
@@ -144,7 +146,7 @@ class OperationsUITests(unittest.TestCase):
         ):
 
             app = AppTest.from_file(
-                "app.py",
+                str(Path(__file__).resolve().parents[1] / "app.py"),
                 default_timeout=20,
             )
 

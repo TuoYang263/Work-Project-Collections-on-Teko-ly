@@ -21,7 +21,13 @@ RUN groupadd --gid 10001 app && \
         --shell /usr/sbin/nologin \
         app
 
-COPY app.py serving_client.py geo_data.py zone_view.py ./
+COPY app.py \
+     serving_client.py \
+     geo_data.py \
+     zone_view.py \
+     playback_data.py \
+     playback_runner.py \
+     ./
 
 COPY assets/taxi_zones.geojson \
      assets/taxi_zones_metadata.json \

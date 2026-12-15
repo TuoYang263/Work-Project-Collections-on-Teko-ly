@@ -6,6 +6,8 @@
 !serving_client.py
 !geo_data.py
 !zone_view.py
+!playback_data.py
+!playback_runner.py
 
 !assets/
 !assets/taxi_zones.geojson
