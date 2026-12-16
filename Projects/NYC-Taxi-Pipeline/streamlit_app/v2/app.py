@@ -7,7 +7,18 @@ import plotly.express as px
 import streamlit as st
 
 from serving_client import ServingClient, ServingError
-from zone_view import render_zone_view
+from zone_view import (
+    render_zone_view,
+    render_period_ranking,
+)
+from playback_ui import (
+    clear_playback,
+    get_mobility_overview,
+    invalidate_playback,
+    playback_identity,
+    refresh_mobility,
+    render_playback,
+)
 
 
 METRICS = {
@@ -50,28 +61,19 @@ def render_mobility() -> None:
     st.header("Public Mobility Explorer")
 
     st.caption(
-        "Historical NYC Yellow Taxi demand and mobility analytics. "
-        "Not live taxi availability."
+        "Explore historical NYC Yellow Taxi demand "
+        "by time and location. Not live taxi availability."
     )
 
     try:
-
-        overview = client.get_json(
-            "/api/v1/overview"
-        )
-
+        overview = get_mobility_overview(client)
         client.release_identity(overview)
 
         window = overview["logical_window"]
 
-        first_day = date.fromisoformat(
-            window["start"]
-        )
-
+        first_day = date.fromisoformat(window["start"])
         last_day = (
-            date.fromisoformat(
-                window["end_exclusive"]
-            )
+            date.fromisoformat(window["end_exclusive"])
             - timedelta(days=1)
         )
 
@@ -86,35 +88,26 @@ def render_mobility() -> None:
         )
 
         if len(selected_dates) != 2:
-
+            clear_playback()
             st.info("Select a start and end date.")
-
             return
 
         start, end = selected_dates
+        end_exclusive = end + timedelta(days=1)
 
-        end_exclusive = (
-            end + timedelta(days=1)
-        )
+        # Keep the direction independently of widget lifecycle.
+        if "mobility_zone_direction" not in st.session_state:
+            st.session_state["mobility_zone_direction"] = "pickup"
 
-        granularity = st.selectbox(
-            "Time granularity",
-            ["hourly", "daily", "weekly"],
-            index=1,
-            format_func=str.title,
-        )
+        zone_type = st.session_state["mobility_zone_direction"]
 
-        metric = st.selectbox(
-            "Metric",
-            list(METRICS),
-            format_func=METRICS.get,
-        )
-
-        zone_type = st.radio(
-            "Zone type",
-            ["pickup", "dropoff"],
-            horizontal=True,
-            format_func=str.title,
+        invalidate_playback(
+            playback_identity(
+                overview,
+                start,
+                end_exclusive,
+                zone_type,
+            )
         )
 
         parameters = {
@@ -122,64 +115,58 @@ def render_mobility() -> None:
             "end_exclusive": end_exclusive.isoformat(),
         }
 
-        trends = client.get_pinned(
-            "/api/v1/trends",
-            overview,
-            granularity=granularity,
-            **parameters,
+        st.caption(
+            f"Historical certified data | "
+            f"{(end_exclusive - start).days} selected days"
         )
 
-        zones = client.get_pinned(
-            "/api/v1/zones",
-            overview,
-            zone_type=zone_type,
-            **parameters,
+        view = st.radio(
+            "Analysis view",
+            ["Overview", "Demand trends", "Geography"],
+            horizontal=True,
+            key="mobility_analysis_view",
         )
 
-        for response in (trends, zones):
+        st.divider()
 
-            data = response["data"]
+        if view == "Overview":
+            render_mobility_overview(overview)
+            return
 
-            if (
-                data["start"] != parameters["start"]
-                or data["end_exclusive"]
-                != parameters["end_exclusive"]
-            ):
-
-                raise ServingError(
-                    "Inconsistent query window."
-                )
-
-        if (
-            zones["data"]["zone_type"] != zone_type
-            or trends["data"]["granularity"] != granularity
-        ):
-
-            raise ServingError(
-                "Inconsistent query selection."
+        if view == "Demand trends":
+            render_mobility_trends(
+                overview,
+                parameters,
             )
+            return
 
-        trend_df = pd.DataFrame(
-            trends["data"]["rows"]
+        render_mobility_geography(
+            overview,
+            parameters,
+            start,
+            end,
+            end_exclusive,
         )
-
-        zone_rows = zones["data"]["rows"]
 
     except ServingError as error:
+        if error.status_code == 409:
+            clear_playback()
 
         st.error(str(error))
 
-        return
-
     except (KeyError, TypeError, ValueError):
-
+        clear_playback()
         st.error("Invalid mobility response.")
 
-        return
 
-    render_release(overview)
+def render_mobility_overview(overview: dict) -> None:
 
-    st.subheader("Certified release overview")
+    st.subheader("Mobility overview")
+
+    st.caption(
+        "These totals describe the full certified release, "
+        "not only the selected analysis dates."
+    )
 
     col1, col2 = st.columns(2)
 
@@ -193,65 +180,230 @@ def render_mobility() -> None:
         f"{overview['data']['dropoff_trip_count']:,}",
     )
 
-    st.divider()
+    render_release(overview)
 
-    st.subheader("Mobility demand trends")
+    st.info(
+        "Use Demand trends to explore changes over time, "
+        "or Geography to explore demand by location."
+    )
+
+
+def validate_mobility_window(
+    response: dict,
+    parameters: dict,
+) -> None:
+
+    data = response["data"]
+
+    if (
+        data["start"] != parameters["start"]
+        or data["end_exclusive"]
+        != parameters["end_exclusive"]
+    ):
+        raise ServingError("Inconsistent query window.")
+
+
+def render_mobility_trends(
+    overview: dict,
+    parameters: dict,
+) -> None:
+
+    st.subheader("Demand over time")
+
+    col1, col2 = st.columns(2)
+
+    granularity = col1.selectbox(
+        "Time granularity",
+        ["hourly", "daily", "weekly"],
+        index=1,
+        format_func=str.title,
+        key="mobility_trend_granularity",
+    )
+
+    metric = col2.selectbox(
+        "Metric",
+        list(METRICS),
+        format_func=METRICS.get,
+        key="mobility_trend_metric",
+    )
+
+    trends = client.get_pinned(
+        "/api/v1/trends",
+        overview,
+        granularity=granularity,
+        **parameters,
+    )
+
+    validate_mobility_window(trends, parameters)
+
+    if trends["data"]["granularity"] != granularity:
+        raise ServingError("Inconsistent query selection.")
+
+    trend_df = pd.DataFrame(trends["data"]["rows"])
 
     if trend_df.empty:
+        st.info("No trend records for the selected period.")
+        return
 
-        st.info(
-            "No trend records for the selected period."
+    trend_df["bucket_start"] = pd.to_datetime(
+        trend_df["bucket_start"]
+    )
+
+    st.metric(
+        "Pickup trips — selected period",
+        f"{int(trend_df['trip_count'].sum()):,}",
+    )
+
+    figure = px.line(
+        trend_df,
+        x="bucket_start",
+        y=metric,
+        labels={
+            "bucket_start": "NYC local time",
+            metric: METRICS[metric],
+        },
+        markers=granularity != "hourly",
+        render_mode="svg",
+    )
+
+    figure.update_layout(
+        height=390,
+        margin=dict(l=20, r=20, t=20, b=20),
+    )
+
+    st.plotly_chart(
+        figure,
+        use_container_width=True,
+        config={"displaylogo": False},
+    )
+
+    if granularity == "weekly":
+        st.caption(
+            "Weekly buckets begin on Monday. "
+            "Boundary weeks may be partial."
+        )
+
+    render_metric_note(metric)
+
+
+def render_mobility_geography(
+    overview: dict,
+    parameters: dict,
+    start: date,
+    end: date,
+    end_exclusive: date,
+) -> None:
+
+    col1, col2 = st.columns(2)
+
+    directions = ["pickup", "dropoff"]
+
+    zone_type = col1.radio(
+        "Trip direction",
+        directions,
+        index=directions.index(
+            st.session_state["mobility_zone_direction"]
+        ),
+        horizontal=True,
+        format_func=str.title,
+        key="mobility_direction_widget",
+    )
+
+    st.session_state["mobility_zone_direction"] = zone_type
+
+    invalidate_playback(
+        playback_identity(
+            overview,
+            start,
+            end_exclusive,
+            zone_type,
+        )
+    )
+
+    mode = col2.radio(
+        "Analysis mode",
+        ["Period summary", "Historical replay"],
+        horizontal=True,
+        key="mobility_geo_mode",
+    )
+
+    if mode == "Period summary":
+        metric = st.selectbox(
+            "Map metric",
+            list(METRICS),
+            format_func=METRICS.get,
+            key="mobility_geo_metric",
+        )
+    else:
+        metric = "trip_count"
+        st.caption(
+            "Replay colors show average trips per day "
+            "within each displayed interval."
+        )
+
+    zones = client.get_pinned(
+        "/api/v1/zones",
+        overview,
+        zone_type=zone_type,
+        **parameters,
+    )
+
+    validate_mobility_window(zones, parameters)
+
+    if zones["data"]["zone_type"] != zone_type:
+        raise ServingError("Inconsistent query selection.")
+
+    if mode == "Historical replay":
+
+        identity = playback_identity(
+            overview,
+            start,
+            end_exclusive,
+            zone_type,
+        )
+
+        request_key = (mode, identity)
+
+        auto_prepare = (
+            st.session_state.get("mobility_replay_request")
+            != request_key
+        )
+
+        st.session_state["mobility_replay_request"] = request_key
+
+        displayed = render_playback(
+            client,
+            overview,
+            zones,
+            start,
+            end_exclusive,
+            zone_type,
+            auto_prepare=auto_prepare,
+        )
+
+        if displayed:
+            with st.expander(
+                "Selected-period zone rankings"
+            ):
+                render_period_ranking(
+                    zones["data"]["rows"],
+                    metric,
+                    METRICS[metric],
+                )
+            return
+
+        st.caption(
+            "Showing the selected-period summary "
+            "while replay is unavailable."
         )
 
     else:
-
-        trend_df["bucket_start"] = pd.to_datetime(
-            trend_df["bucket_start"]
+        st.session_state.pop(
+            "mobility_replay_request", None
         )
-
-        st.metric(
-            "Pickup trips — selected period",
-            f"{int(trend_df['trip_count'].sum()):,}",
-        )
-
-        figure = px.line(
-            trend_df,
-            x="bucket_start",
-            y=metric,
-
-            labels={
-                "bucket_start": "NYC local time",
-                metric: METRICS[metric],
-            },
-
-            markers=granularity != "hourly",
-        )
-
-        figure.update_layout(
-            height=390,
-
-            margin=dict(
-                l=20,
-                r=20,
-                t=20,
-                b=20,
-            ),
-        )
-
-        st.plotly_chart(
-            figure,
-            use_container_width=True,
-        )
-
-        if granularity == "weekly":
-
-            st.caption(
-                "Weekly buckets begin on Monday. "
-                "Boundary weeks may be partial."
-            )
 
     render_zone_view(
-        rows=zone_rows,
+        rows=zones["data"]["rows"],
         metric=metric,
         metric_label=METRICS[metric],
         zone_type=zone_type,
@@ -259,8 +411,12 @@ def render_mobility() -> None:
         end=end,
     )
 
-    if metric.startswith("estimated_"):
+    render_metric_note(metric)
 
+
+def render_metric_note(metric: str) -> None:
+
+    if metric.startswith("estimated_"):
         st.caption(
             "Averages are trip-count-weighted estimates "
             "from certified Gold aggregates, "
@@ -621,7 +777,10 @@ page = st.sidebar.radio(
     ],
 )
 
-st.sidebar.button("Refresh data")
+st.sidebar.button(
+    "Refresh data",
+    on_click=refresh_mobility,
+)
 
 if page == "Public Mobility Explorer":
 

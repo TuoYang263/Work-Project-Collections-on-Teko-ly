@@ -181,9 +181,8 @@ def build_zone_map(
             "color": "#D7E4EA",
         },
 
-        width=900,
         height=540,
-        autosize=False,
+        autosize=True,
         hovermode="closest",
         dragmode="pan",
 
@@ -375,6 +374,8 @@ def render_zone_view(
 
     if eligible:
 
+        map_column, ranking_column = st.columns([3, 2])
+
         try:
 
             figure = build_zone_map(
@@ -384,17 +385,18 @@ def render_zone_view(
                 metric_label,
             )
 
-            st.plotly_chart(
-                figure,
-                use_container_width=False,
-                theme=None,
-                config={
-                    "displaylogo": False,
-                    "responsive": False,
-                    "scrollZoom": True,
-                    "topojsonURL": OFFLINE_TOPOJSON_URL,
-                },
-            )
+            with map_column:
+                st.plotly_chart(
+                    figure,
+                    use_container_width=True,
+                    theme=None,
+                    config={
+                        "displaylogo": False,
+                        "responsive": True,
+                        "scrollZoom": True,
+                        "topojsonURL": OFFLINE_TOPOJSON_URL,
+                    },
+                )
 
         except Exception:
 
@@ -413,15 +415,15 @@ def render_zone_view(
             f"Asset version: {assets.version}"
         )
 
-        st.subheader(
-            "Top 15 mapped taxi zones"
-        )
+        with ranking_column:
 
-        render_zone_ranking(
-            eligible,
-            metric,
-            metric_label,
-        )
+            st.subheader("Top 15 mapped taxi zones")
+
+            render_zone_ranking(
+                eligible,
+                metric,
+                metric_label,
+            )
 
     else:
 
@@ -461,4 +463,29 @@ def render_zone_view(
             pd.DataFrame(enriched),
             use_container_width=True,
             hide_index=True,
+        )
+
+
+
+def render_period_ranking(
+    rows: list,
+    metric: str,
+    metric_label: str,
+) -> None:
+    """Render a ranking for the entire selected period."""
+
+    try:
+        assets = load_cached_geo_assets()
+        enriched = enrich_zone_rows(rows, assets)
+        eligible = eligible_metric_rows(enriched, metric)
+
+        render_zone_ranking(
+            eligible,
+            metric,
+            metric_label,
+        )
+
+    except GeoDataError:
+        st.warning(
+            "Selected-period ranking is unavailable."
         )

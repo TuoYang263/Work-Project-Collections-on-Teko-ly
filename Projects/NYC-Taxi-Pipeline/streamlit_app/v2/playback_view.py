@@ -67,13 +67,27 @@ def build_frame_title(
         if zone.zone_id not in mapped_ids
     )
 
+    coverage = (
+        100.0 * (frame.total_trips - unmapped_trips)
+        / frame.total_trips
+        if frame.total_trips
+        else None
+    )
+
+    coverage_label = (
+        f"{coverage:.2f}%"
+        if coverage is not None
+        else "N/A"
+    )
+
     return (
         f"{zone_type.title()} demand | "
         f"{frame.interval.label}"
         "<br><sup>"
         f"{frame.total_trips:,} trips | "
         f"{frame.interval.days} days | "
-        f"{unmapped_trips:,} unmapped trips"
+        f"{unmapped_trips:,} unmapped trips | "
+        f"Coverage: {coverage_label}"
         "</sup>"
     )
 
@@ -305,9 +319,8 @@ def build_playback_figure(
         paper_bgcolor="#111827",
         font={"color": "#D7E4EA"},
 
-        width=900,
         height=650,
-        autosize=False,
+        autosize=True,
         hovermode="closest",
         dragmode="pan",
 

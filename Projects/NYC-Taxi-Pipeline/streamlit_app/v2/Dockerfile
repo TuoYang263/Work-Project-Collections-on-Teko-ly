@@ -27,6 +27,7 @@ COPY app.py \
      zone_view.py \
      playback_data.py \
      playback_runner.py \
+     playback_ui.py \
      playback_view.py \
      ./
 

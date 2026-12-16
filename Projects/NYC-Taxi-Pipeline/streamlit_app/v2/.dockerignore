@@ -9,6 +9,7 @@
 !playback_data.py
 !playback_runner.py
 !playback_view.py
+!playback_ui.py
 
 !assets/
 !assets/taxi_zones.geojson
