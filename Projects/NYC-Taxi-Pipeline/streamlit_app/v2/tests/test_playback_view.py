@@ -324,7 +324,7 @@ class PlaybackViewTests(unittest.TestCase):
             zone_id for zone_id, metadata in self.assets.zones.items()
             if metadata["has_geometry"]
         ))
-        self.assertEqual(len(self.figure.data), 2)
+        self.assertEqual(len(self.figure.data), 5)
         self.assertEqual(tuple(boundary.locations), expected)
         self.assertIsNotNone(boundary.geojson)
         self.assertFalse(boundary.showscale)
@@ -336,19 +336,19 @@ class PlaybackViewTests(unittest.TestCase):
             self.assertIsNone(frame.data[0].geojson)
 
     def test_missing_zone_keeps_boundary(self):
-        boundary, demand = self.figure.data
+        boundary, demand = self.figure.data[:2]
         index = tuple(demand.locations).index(138)
         self.assertIn(138, boundary.locations)
         self.assertEqual(self.figure.frames[0].data[0].z[index], 0.0)
         self.assertIsNone(self.figure.frames[1].data[0].z[index])
 
     def test_no_record_color_differs_from_zero(self):
-        boundary, demand = self.figure.data
+        boundary, demand = self.figure.data[:2]
         self.assertEqual(boundary.colorscale[0][1], NO_RECORD_COLOR)
         self.assertNotEqual(boundary.colorscale[0][1], demand.colorscale[0][1])
 
     def test_boundary_includes_zones_without_any_records(self):
-        boundary, demand = self.figure.data
+        boundary, demand = self.figure.data[:2]
         self.assertTrue(set(demand.locations) < set(boundary.locations))
         self.assertNotIn(265, boundary.locations)
 

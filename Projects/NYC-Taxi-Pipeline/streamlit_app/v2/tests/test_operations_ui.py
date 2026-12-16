@@ -152,9 +152,9 @@ class OperationsUITests(unittest.TestCase):
 
             app.run()
 
-            app.sidebar.radio[0].set_value(
-                "Platform Operations Center"
-            ).run()
+            app.sidebar.button(
+                key="nav_Platform Operations Center"
+            ).click().run()
 
         self.assertFalse(app.exception)
 
@@ -196,7 +196,7 @@ class OperationsUITests(unittest.TestCase):
 
         self.assertEqual(
             len(app.dataframe),
-            5,
+            7,
         )
 
         self.assertFalse(app.warning)

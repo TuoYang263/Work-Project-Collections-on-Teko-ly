@@ -33,14 +33,143 @@ METRICS = {
 client = ServingClient()
 
 
+
+STATUS_LABELS = {
+    "VERIFIED": "Verified",
+    "VERIFIED_AT_CERTIFICATION": "Verified at certification",
+    "NOT_AVAILABLE": "Not available",
+    "UNKNOWN": "Unknown",
+    "SUCCEEDED": "Succeeded",
+    "FAILED": "Failed",
+    "PUBLISHED_VERIFIED": "Published & verified",
+    "RECONCILED": "Reconciled",
+    "RECOVERED": "Recovered",
+    "PUBLICATION": "Publication",
+    "ROLLBACK": "Rollback",
+    "OBSERVED_WORKFLOW_RUN": "Workflow execution",
+    "OBSERVED_TEST_RUN": "Test execution",
+    "HISTORICAL_ACCEPTANCE": "Historical acceptance",
+    "DOCUMENTED_HISTORICAL_ACCEPTANCE": "Documented acceptance",
+    "COPY_PERMISSION_FAILURE": "COPY permission failure",
+    "INTERRUPTED_ROLLBACK": "Interrupted rollback",
+}
+
+
+def friendly_label(value):
+    """Translate presentation labels without changing API values."""
+
+    return STATUS_LABELS.get(value, value)
+
+
+def status_color(value):
+
+    if value in {
+        "VERIFIED",
+        "VERIFIED_AT_CERTIFICATION",
+        "SUCCEEDED",
+        "PUBLISHED_VERIFIED",
+        "RECONCILED",
+        "RECOVERED",
+    }:
+        return "color: #69C5A3"
+
+    if value == "FAILED":
+        return "color: #F28B82"
+
+    if value in {"UNKNOWN", "NOT_AVAILABLE"}:
+        return "color: #A0AEC0"
+
+    return "color: #F0BD72"
+
+
+def format_duration(seconds):
+
+    if pd.isna(seconds) or seconds < 0:
+        return "Unavailable"
+
+    seconds = int(seconds)
+
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+
+    if hours:
+        return f"{hours}h {minutes:02d}m {seconds:02d}s"
+
+    if minutes:
+        return f"{minutes}m {seconds:02d}s"
+
+    return f"{seconds}s"
+
+
+def format_utc(value):
+
+    timestamp = pd.to_datetime(
+        value,
+        utc=True,
+        errors="coerce",
+    )
+
+    if pd.isna(timestamp):
+        return "Unavailable"
+
+    return timestamp.strftime(
+        "%b %d, %Y %H:%M:%S UTC"
+    )
+
+
+def short_reference(value):
+
+    if not isinstance(value, str) or not value:
+        return "Unavailable"
+
+    if len(value) <= 16:
+        return value
+
+    return value[:12] + "…"
+
+
+def save_widget_value(widget_key, state_key):
+
+    st.session_state[state_key] = (
+        st.session_state[widget_key]
+    )
+
+
+def restore_widget_value(
+    widget_key,
+    state_key,
+    default,
+):
+
+    if widget_key not in st.session_state:
+
+        st.session_state[widget_key] = (
+            st.session_state.get(
+                state_key,
+                default,
+            )
+        )
+
+
+def select_page(page):
+
+    st.session_state["platform_navigation"] = page
+
+
 def render_release(response: dict) -> None:
 
     window = response["logical_window"]
 
+    start = date.fromisoformat(window["start"])
+    end = (
+        date.fromisoformat(window["end_exclusive"])
+        - timedelta(days=1)
+    )
+
     st.caption(
-        f"Serving mode: {response['serving_mode']} | "
-        f"Certified window: {window['start']} "
-        f"to {window['end_exclusive']} (exclusive)"
+        f"Serving mode: {response['serving_mode']} · "
+        f"Certified window: {start:%b %d, %Y} – "
+        f"{end:%b %d, %Y} (inclusive)"
     )
 
     with st.expander("Release identity"):
@@ -83,16 +212,43 @@ def render_mobility(view: str) -> None:
             - timedelta(days=1)
         )
 
+        if view == "Overview":
+            render_mobility_overview(overview)
+            return
+
         activation = overview["activation_id"]
 
         date_col, context_col = st.columns([1, 1])
 
+        date_widget_key = f"window_{activation}"
+        date_state_key = "mobility_saved_window"
+
+        saved = st.session_state.get(date_state_key)
+
+        if (
+            saved is None
+            or saved[0] != activation
+        ):
+            st.session_state[date_state_key] = (
+                activation,
+                (first_day, last_day),
+            )
+
+        def save_dates():
+
+            st.session_state[date_state_key] = (
+                activation,
+                st.session_state[date_widget_key],
+            )
+
         selected_dates = date_col.date_input(
             "Analysis date range",
-            value=(first_day, last_day),
+            value=st.session_state[date_state_key][1],
             min_value=first_day,
             max_value=last_day,
-            key=f"window_{activation}",
+            key=date_widget_key,
+            on_change=save_dates,
+            format="YYYY/MM/DD",
         )
 
         if len(selected_dates) != 2:
@@ -130,10 +286,6 @@ def render_mobility(view: str) -> None:
                 f"{(end_exclusive - start).days} selected days"
             )
 
-        if view == "Overview":
-            render_mobility_overview(overview)
-            return
-
         if view == "Demand trends":
             render_mobility_trends(
                 overview,
@@ -162,29 +314,85 @@ def render_mobility(view: str) -> None:
 
 def render_mobility_overview(overview: dict) -> None:
 
-    st.caption(
-        "These totals describe the full certified release, "
-        "not only the selected analysis dates."
+    window = overview["logical_window"]
+
+    start = date.fromisoformat(window["start"])
+
+    end_exclusive = date.fromisoformat(
+        window["end_exclusive"]
     )
 
-    col1, col2 = st.columns(2)
+    end = end_exclusive - timedelta(days=1)
+    days = (end_exclusive - start).days
+
+    st.caption(
+        f"Certified historical data · "
+        f"{start:%b %d, %Y} – {end:%b %d, %Y} "
+        f"· {days} days"
+    )
+
+    col1, col2, col3 = st.columns(3)
 
     col1.metric(
-        "Pickup trips — full release",
+        "Total pickup trips",
         f"{overview['data']['pickup_trip_count']:,}",
     )
 
     col2.metric(
-        "Dropoff trips — full release",
+        "Total dropoff trips",
         f"{overview['data']['dropoff_trip_count']:,}",
     )
 
-    render_release(overview)
-
-    st.info(
-        "Use Demand trends to explore changes over time, "
-        "or Geography to explore demand by location."
+    col3.metric(
+        "Average daily pickup trips",
+        f"{overview['data']['pickup_trip_count'] / days:,.0f}",
     )
+
+    st.divider()
+
+    st.subheader("Explore historical mobility")
+
+    left, right = st.columns(2)
+
+    with left:
+        with st.container(border=True):
+
+            st.markdown(
+                "#### :material/show_chart: Demand trends"
+            )
+
+            st.write(
+                "Understand how taxi demand changes "
+                "over hours, days and weeks."
+            )
+
+            st.button(
+                "Explore demand trends",
+                key="overview_trends",
+                on_click=select_page,
+                args=("Demand trends",),
+                use_container_width=True,
+            )
+
+    with right:
+        with st.container(border=True):
+
+            st.markdown(
+                "#### :material/map: Geography"
+            )
+
+            st.write(
+                "Discover demand hotspots and replay "
+                "historical mobility patterns."
+            )
+
+            st.button(
+                "Explore geography",
+                key="overview_geography",
+                on_click=select_page,
+                args=("Geography",),
+                use_container_width=True,
+            )
 
 
 def validate_mobility_window(
@@ -209,12 +417,28 @@ def render_mobility_trends(
 
     col1, col2 = st.columns(2)
 
+    restore_widget_value(
+        "mobility_trend_granularity",
+        "saved_trend_granularity",
+        "daily",
+    )
+
+    restore_widget_value(
+        "mobility_trend_metric",
+        "saved_trend_metric",
+        "trip_count",
+    )
+
     granularity = col1.selectbox(
         "Time granularity",
         ["hourly", "daily", "weekly"],
-        index=1,
         format_func=str.title,
         key="mobility_trend_granularity",
+        on_change=save_widget_value,
+        args=(
+            "mobility_trend_granularity",
+            "saved_trend_granularity",
+        ),
     )
 
     metric = col2.selectbox(
@@ -222,6 +446,11 @@ def render_mobility_trends(
         list(METRICS),
         format_func=METRICS.get,
         key="mobility_trend_metric",
+        on_change=save_widget_value,
+        args=(
+            "mobility_trend_metric",
+            "saved_trend_metric",
+        ),
     )
 
     trends = client.get_pinned(
@@ -246,9 +475,51 @@ def render_mobility_trends(
         trend_df["bucket_start"]
     )
 
-    st.metric(
-        "Pickup trips — selected period",
-        f"{int(trend_df['trip_count'].sum()):,}",
+    total_trips = int(trend_df["trip_count"].sum())
+
+    selected_days = (
+        date.fromisoformat(parameters["end_exclusive"])
+        - date.fromisoformat(parameters["start"])
+    ).days
+
+    peak = trend_df.loc[
+        trend_df["trip_count"].idxmax()
+    ]
+
+    peak_label = {
+        "hourly": "Busiest hour",
+        "daily": "Busiest day",
+        "weekly": "Busiest weekly bucket",
+    }[granularity]
+
+    kpi1, kpi2, kpi3 = st.columns(3)
+
+    kpi1.metric(
+        "Total pickup trips",
+        f"{total_trips:,}",
+    )
+
+    kpi2.metric(
+        "Average daily pickup trips",
+        f"{total_trips / selected_days:,.0f}",
+    )
+
+    kpi3.metric(
+        peak_label,
+        f"{int(peak['trip_count']):,}",
+    )
+
+    peak_start = peak["bucket_start"]
+
+    peak_time = (
+        peak_start.strftime("%b %d, %Y %H:%M")
+        if granularity == "hourly"
+        else peak_start.strftime("%b %d, %Y")
+    )
+
+    st.caption(
+        f"Highest pickup demand among displayed "
+        f"{granularity} buckets: {peak_time}."
     )
 
     figure = px.line(
@@ -295,16 +566,29 @@ def render_mobility_geography(
 
     directions = ["pickup", "dropoff"]
 
-    zone_type = col1.radio(
+    restore_widget_value(
+        "mobility_direction_widget",
+        "mobility_zone_direction",
+        "pickup",
+    )
+
+    zone_type = col1.segmented_control(
         "Trip direction",
         directions,
-        index=directions.index(
-            st.session_state["mobility_zone_direction"]
-        ),
-        horizontal=True,
         format_func=str.title,
         key="mobility_direction_widget",
+        selection_mode="single",
+        on_change=save_widget_value,
+        args=(
+            "mobility_direction_widget",
+            "saved_direction_selection",
+        ),
     )
+
+    if zone_type is None:
+        clear_playback()
+        st.info("Select Pickup or Dropoff.")
+        return
 
     st.session_state["mobility_zone_direction"] = zone_type
 
@@ -317,24 +601,54 @@ def render_mobility_geography(
         )
     )
 
-    mode = col2.radio(
-        "Analysis mode",
-        ["Period summary", "Historical replay"],
-        horizontal=True,
-        key="mobility_geo_mode",
+    restore_widget_value(
+        "mobility_geo_mode",
+        "saved_geo_mode",
+        "Period summary",
     )
 
+    mode = col2.segmented_control(
+        "Analysis mode",
+        ["Period summary", "Historical replay"],
+        selection_mode="single",
+        key="mobility_geo_mode",
+        on_change=save_widget_value,
+        args=(
+            "mobility_geo_mode",
+            "saved_geo_mode",
+        ),
+    )
+
+    if mode is None:
+        clear_playback()
+        st.info("Select an analysis mode.")
+        return
+
     if mode == "Period summary":
+        restore_widget_value(
+            "mobility_geo_metric",
+            "saved_geo_metric",
+            "trip_count",
+        )
+
         metric = col3.selectbox(
             "Map metric",
             list(METRICS),
             format_func=METRICS.get,
             key="mobility_geo_metric",
+            on_change=save_widget_value,
+            args=(
+                "mobility_geo_metric",
+                "saved_geo_metric",
+            ),
         )
     else:
         metric = "trip_count"
         col3.caption("Replay metric")
         col3.markdown("**Trips per day**")
+        col3.caption(
+            "Daily average within each replay period."
+        )
 
     zones = client.get_pinned(
         "/api/v1/zones",
@@ -515,8 +829,6 @@ def render_certified_cache() -> None:
 
         return
 
-    render_release(summary)
-
     col1, col2, col3 = st.columns(3)
 
     col1.metric(
@@ -552,10 +864,17 @@ def render_certified_cache() -> None:
     )
 
     st.dataframe(
-        checks,
+        checks.style.map(
+            status_color,
+            subset=["Status"],
+        ).format(
+            {"Status": friendly_label}
+        ),
         use_container_width=True,
         hide_index=True,
     )
+
+    render_release(summary)
 
     with st.expander("Certified Gold table inventory"):
 
@@ -630,6 +949,36 @@ def render_historical_evidence() -> None:
 
         generated_at = history["generated_at"]
 
+        started = pd.to_datetime(
+            runs["Started at"],
+            utc=True,
+            errors="coerce",
+            format="mixed",
+        )
+
+        finished = pd.to_datetime(
+            runs["Finished at"],
+            utc=True,
+            errors="coerce",
+            format="mixed",
+        )
+
+        duration = (
+            finished - started
+        ).dt.total_seconds()
+
+        runs["Duration (s)"] = duration.where(
+            duration >= 0
+        )
+
+        runs["Started at"] = started.dt.strftime(
+            "%b %d, %Y %H:%M:%S UTC"
+        ).fillna("Unavailable")
+
+        runs["Finished at"] = finished.dt.strftime(
+            "%b %d, %Y %H:%M:%S UTC"
+        ).fillna("Unavailable")
+
     except (
         ServingError,
         KeyError,
@@ -644,7 +993,7 @@ def render_historical_evidence() -> None:
         return
 
     st.caption(
-        f"Historical snapshot generated at {generated_at}"
+        f"Historical snapshot · {format_utc(generated_at)}"
     )
 
     st.caption(
@@ -678,6 +1027,7 @@ def render_historical_evidence() -> None:
     run_filter = st.selectbox(
         "Run status",
         ["All", "SUCCEEDED", "FAILED"],
+        format_func=friendly_label,
     )
 
     if run_filter == "All":
@@ -699,10 +1049,38 @@ def render_historical_evidence() -> None:
     else:
 
         st.dataframe(
-            visible_runs,
+            visible_runs.style.map(
+                status_color,
+                subset=["Status"],
+            ).format({
+                "Status": friendly_label,
+                "Evidence source": friendly_label,
+                "Duration (s)": format_duration,
+                "Run reference": short_reference,
+            }),
+            column_order=[
+                "DAG",
+                "Status",
+                "Duration (s)",
+                "Failure stage",
+                "Started at",
+                "Evidence source",
+                "Run reference",
+            ],
+            column_config={
+                "Duration (s)": "Duration",
+            },
             use_container_width=True,
             hide_index=True,
         )
+
+        with st.expander("Full execution evidence"):
+
+            st.dataframe(
+                visible_runs,
+                use_container_width=True,
+                hide_index=True,
+            )
 
     st.subheader(
         "Publication & Rollback History"
@@ -714,10 +1092,31 @@ def render_historical_evidence() -> None:
     )
 
     st.dataframe(
-        publications,
+        publications.style.map(
+            status_color,
+            subset=[
+                "Publication",
+                "Reconciliation",
+            ],
+        ).format({
+            "Event": friendly_label,
+            "Publication": friendly_label,
+            "Reconciliation": friendly_label,
+            "Evidence source": friendly_label,
+            "Gold release": short_reference,
+            "Activation ID": short_reference,
+        }),
         use_container_width=True,
         hide_index=True,
     )
+
+    with st.expander("Full publication evidence"):
+
+        st.dataframe(
+            publications,
+            use_container_width=True,
+            hide_index=True,
+        )
 
     st.subheader("Documented Incidents")
 
@@ -735,7 +1134,14 @@ def render_historical_evidence() -> None:
     else:
 
         st.dataframe(
-            incidents,
+            incidents.style.map(
+                status_color,
+                subset=["Recovery status"],
+            ).format({
+                "Incident": friendly_label,
+                "Recovery status": friendly_label,
+                "Evidence source": friendly_label,
+            }),
             use_container_width=True,
             hide_index=True,
         )
@@ -764,35 +1170,81 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+NAVIGATION = {
+    "Overview": (
+        "Overview",
+        ":material/dashboard:",
+    ),
+    "Demand trends": (
+        "Demand trends",
+        ":material/show_chart:",
+    ),
+    "Geography": (
+        "Geography",
+        ":material/map:",
+    ),
+    "Platform Operations Center": (
+        "Operations Center",
+        ":material/monitor_heart:",
+    ),
+}
+
+if (
+    st.session_state.get("platform_navigation")
+    not in NAVIGATION
+):
+    st.session_state["platform_navigation"] = "Overview"
+
+page = st.session_state["platform_navigation"]
+
+
+def navigation_button(target):
+
+    label, icon = NAVIGATION[target]
+
+    st.button(
+        label,
+        icon=icon,
+        key=f"nav_{target}",
+        type=(
+            "primary"
+            if page == target
+            else "tertiary"
+        ),
+        use_container_width=True,
+        on_click=select_page,
+        args=(target,),
+    )
+
+
 with st.sidebar:
+
     st.markdown("### NYC Mobility Intelligence")
     st.caption("Urban Analytics Platform")
 
-    page = st.radio(
-        "Navigation",
-        [
-            "Overview",
-            "Demand trends",
-            "Geography",
-            "Platform Operations Center",
-        ],
-        format_func=lambda value: (
-            "Operations Center"
-            if value == "Platform Operations Center"
-            else value
-        ),
-        key="platform_navigation",
-    )
+    st.divider()
+
+    st.caption("EXPLORE")
+
+    navigation_button("Overview")
+    navigation_button("Demand trends")
+    navigation_button("Geography")
+
+    st.caption("PLATFORM")
+
+    navigation_button("Platform Operations Center")
 
     st.divider()
 
     st.button(
         "Refresh data",
+        icon=":material/refresh:",
         on_click=refresh_mobility,
         use_container_width=True,
     )
 
     st.caption("Historical data · Read-only access")
+
 
 if page == "Platform Operations Center":
     render_operations()

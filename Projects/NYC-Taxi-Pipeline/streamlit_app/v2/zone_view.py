@@ -17,6 +17,9 @@ from geo_data import (
 )
 
 
+from map_context import add_map_context
+
+
 MAP_COLORS = [
     [0.00, "#263B4A"],
     [0.25, "#285D65"],
@@ -194,6 +197,8 @@ def build_zone_map(
         },
     )
 
+    add_map_context(figure, assets)
+
     return figure
 
 
@@ -228,10 +233,18 @@ def render_zone_ranking(
 
     ranked = ranked.iloc[::-1].copy()
 
-    ranked["zone_label"] = (
-        ranked["zone_name"]
+    ranked["zone_label"] = ranked["zone_name"]
+
+    duplicate_names = ranked["zone_name"].duplicated(
+        keep=False
+    )
+
+    ranked.loc[duplicate_names, "zone_label"] = (
+        ranked.loc[duplicate_names, "zone_name"]
         + " ("
-        + ranked["zone_id"].astype(str)
+        + ranked.loc[
+            duplicate_names, "zone_id"
+        ].astype(str)
         + ")"
     )
 
@@ -245,6 +258,7 @@ def render_zone_ranking(
 
         hover_data=[
             "borough",
+            "zone_id",
             "trip_count",
         ],
 
@@ -344,14 +358,14 @@ def render_zone_view(
     col1, col2, col3 = st.columns(3)
 
     col1.metric(
-        "Selected zone trips",
+        f"Total {zone_type} trips",
         f"{coverage['total_trips']:,}",
     )
 
     percentage = coverage["mapped_percentage"]
 
     col2.metric(
-        "Geographic coverage",
+        "Mapped trips (%)",
         (
             f"{percentage:.2f}%"
             if percentage is not None
@@ -409,6 +423,8 @@ def render_zone_view(
         )
 
         st.caption(
+            "Borough outlines are approximate "
+            "and derived from taxi zones. "
             f"Zone boundaries: {assets.source} | "
             f"Asset version: {assets.version}"
         )

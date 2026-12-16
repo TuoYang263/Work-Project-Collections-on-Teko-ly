@@ -24,6 +24,7 @@ RUN groupadd --gid 10001 app && \
 COPY app.py \
      serving_client.py \
      geo_data.py \
+     map_context.py \
      zone_view.py \
      playback_data.py \
      playback_runner.py \
@@ -33,6 +34,7 @@ COPY app.py \
 
 COPY assets/taxi_zones.geojson \
      assets/taxi_zones_metadata.json \
+     assets/borough_outlines.json \
      ./assets/
 
 COPY .streamlit/config.toml ./.streamlit/config.toml

@@ -5,6 +5,7 @@ import plotly.graph_objects as go
 from geo_data import GeoAssets, GeoDataError
 from playback_data import PlaybackDataset, PlaybackFrame
 from zone_view import MAP_COLORS
+from map_context import add_map_context
 
 
 FRAME_DURATION_MS = 900
@@ -85,9 +86,11 @@ def build_frame_title(
         f"{frame.interval.label}"
         "<br><sup>"
         f"{frame.total_trips:,} trips | "
+        f"{frame.total_trips / frame.interval.days:,.0f} "
+        "trips/day | "
         f"{frame.interval.days} days | "
         f"{unmapped_trips:,} unmapped trips | "
-        f"Coverage: {coverage_label}"
+        f"Mapped: {coverage_label}"
         "</sup>"
     )
 
@@ -238,6 +241,8 @@ def build_playback_figure(
             )
         ]
     )
+
+    add_map_context(figure, assets)
 
     frames = []
     slider_steps = []
