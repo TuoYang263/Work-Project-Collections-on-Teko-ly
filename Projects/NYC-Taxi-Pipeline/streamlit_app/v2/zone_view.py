@@ -290,10 +290,8 @@ def render_zone_view(
     end,
 ) -> None:
 
-    st.divider()
-
     st.subheader(
-        f"{zone_type.title()} zone analytics"
+        f"{zone_type.title()} zone summary"
     )
 
     st.caption(

@@ -35,6 +35,8 @@ COPY assets/taxi_zones.geojson \
      assets/taxi_zones_metadata.json \
      ./assets/
 
+COPY .streamlit/config.toml ./.streamlit/config.toml
+
 USER 10001:10001
 
 EXPOSE 8501

@@ -56,13 +56,19 @@ def render_release(response: dict) -> None:
         )
 
 
-def render_mobility() -> None:
+def render_mobility(view: str) -> None:
 
-    st.header("Public Mobility Explorer")
+    page_titles = {
+        "Overview": "Mobility overview",
+        "Demand trends": "Demand over time",
+        "Geography": "Geographic demand",
+    }
+
+    st.title(page_titles[view])
 
     st.caption(
-        "Explore historical NYC Yellow Taxi demand "
-        "by time and location. Not live taxi availability."
+        "Historical NYC Yellow Taxi data "
+        "· Not live taxi availability"
     )
 
     try:
@@ -79,7 +85,9 @@ def render_mobility() -> None:
 
         activation = overview["activation_id"]
 
-        selected_dates = st.date_input(
+        date_col, context_col = st.columns([1, 1])
+
+        selected_dates = date_col.date_input(
             "Analysis date range",
             value=(first_day, last_day),
             min_value=first_day,
@@ -115,19 +123,12 @@ def render_mobility() -> None:
             "end_exclusive": end_exclusive.isoformat(),
         }
 
-        st.caption(
-            f"Historical certified data | "
-            f"{(end_exclusive - start).days} selected days"
-        )
-
-        view = st.radio(
-            "Analysis view",
-            ["Overview", "Demand trends", "Geography"],
-            horizontal=True,
-            key="mobility_analysis_view",
-        )
-
-        st.divider()
+        with context_col:
+            st.caption("Data context")
+            st.markdown(
+                f"**Certified historical data** · "
+                f"{(end_exclusive - start).days} selected days"
+            )
 
         if view == "Overview":
             render_mobility_overview(overview)
@@ -160,8 +161,6 @@ def render_mobility() -> None:
 
 
 def render_mobility_overview(overview: dict) -> None:
-
-    st.subheader("Mobility overview")
 
     st.caption(
         "These totals describe the full certified release, "
@@ -207,8 +206,6 @@ def render_mobility_trends(
     overview: dict,
     parameters: dict,
 ) -> None:
-
-    st.subheader("Demand over time")
 
     col1, col2 = st.columns(2)
 
@@ -294,7 +291,7 @@ def render_mobility_geography(
     end_exclusive: date,
 ) -> None:
 
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns([1, 1.3, 1.4])
 
     directions = ["pickup", "dropoff"]
 
@@ -328,7 +325,7 @@ def render_mobility_geography(
     )
 
     if mode == "Period summary":
-        metric = st.selectbox(
+        metric = col3.selectbox(
             "Map metric",
             list(METRICS),
             format_func=METRICS.get,
@@ -336,10 +333,8 @@ def render_mobility_geography(
         )
     else:
         metric = "trip_count"
-        st.caption(
-            "Replay colors show average trips per day "
-            "within each displayed interval."
-        )
+        col3.caption("Replay metric")
+        col3.markdown("**Trips per day**")
 
     zones = client.get_pinned(
         "/api/v1/zones",
@@ -748,7 +743,7 @@ def render_historical_evidence() -> None:
 
 def render_operations() -> None:
 
-    st.header("Platform Operations Center")
+    st.title("Platform Operations Center")
 
     st.caption(
         "Read-only operational evidence. "
@@ -764,28 +759,42 @@ def render_operations() -> None:
 
 st.set_page_config(
     page_title="NYC Mobility Intelligence",
+    page_icon=":material/map:",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-st.title("NYC Urban Mobility Intelligence Platform")
+with st.sidebar:
+    st.markdown("### NYC Mobility Intelligence")
+    st.caption("Urban Analytics Platform")
 
-page = st.sidebar.radio(
-    "Navigation",
-    [
-        "Public Mobility Explorer",
-        "Platform Operations Center",
-    ],
-)
+    page = st.radio(
+        "Navigation",
+        [
+            "Overview",
+            "Demand trends",
+            "Geography",
+            "Platform Operations Center",
+        ],
+        format_func=lambda value: (
+            "Operations Center"
+            if value == "Platform Operations Center"
+            else value
+        ),
+        key="platform_navigation",
+    )
 
-st.sidebar.button(
-    "Refresh data",
-    on_click=refresh_mobility,
-)
+    st.divider()
 
-if page == "Public Mobility Explorer":
+    st.button(
+        "Refresh data",
+        on_click=refresh_mobility,
+        use_container_width=True,
+    )
 
-    render_mobility()
+    st.caption("Historical data · Read-only access")
 
-else:
-
+if page == "Platform Operations Center":
     render_operations()
+else:
+    render_mobility(page)

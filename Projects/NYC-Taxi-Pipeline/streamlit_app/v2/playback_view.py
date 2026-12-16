@@ -218,7 +218,11 @@ def build_playback_figure(
                         "text": "Trips/day",
                     },
                     "thickness": 14,
-                    "len": 0.7,
+                    "len": 0.68,
+                    "x": 0.82,
+                    "xanchor": "left",
+                    "y": 0.5,
+                    "yanchor": "middle",
                 },
 
                 hovertemplate=(
@@ -303,7 +307,18 @@ def build_playback_figure(
 
         geo={
             "projection": {"type": "mercator"},
-            "fitbounds": "geojson",
+            "domain": {"x": [0.0, 0.94], "y": [0.0, 1.0]},
+            "fitbounds": False,
+            "center": {
+                "lat": 40.705,
+                "lon": -73.975,
+            },
+            "lataxis": {
+                "range": [40.48, 40.94],
+            },
+            "lonaxis": {
+                "range": [-74.27, -73.68],
+            },
             "visible": False,
             "showland": False,
             "showocean": False,
@@ -326,9 +341,9 @@ def build_playback_figure(
 
         margin={
             "l": 12,
-            "r": 12,
-            "t": 85,
-            "b": 125,
+            "r": 24,
+            "t": 65,
+            "b": 85,
         },
 
         updatemenus=[
@@ -337,8 +352,8 @@ def build_playback_figure(
                 "direction": "left",
                 "showactive": False,
 
-                "x": 0.0,
-                "y": -0.08,
+                "x": 0.02,
+                "y": -0.065,
                 "xanchor": "left",
                 "yanchor": "top",
 
@@ -390,9 +405,9 @@ def build_playback_figure(
                 "active": 0,
                 "steps": slider_steps,
 
-                "x": 0.0,
-                "y": -0.20,
-                "len": 1.0,
+                "x": 0.17,
+                "y": -0.035,
+                "len": 0.79,
 
                 "currentvalue": {
                     "prefix": "Interval starting: ",
