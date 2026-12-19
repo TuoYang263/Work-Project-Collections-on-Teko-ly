@@ -338,3 +338,208 @@ def test_manifest_unavailable(revision, tmp_path):
 
     assert client.get_object.call_count == 1
     assert not list(tmp_path.iterdir())
+
+
+
+TEST_PREFIX = "tmp/integration/r61d/" + "a" * 32
+
+PRODUCTION_PREFIX = "raw/nyc_tlc/yellow/revisions"
+
+
+def isolated_revision(revision):
+    reference, manifest, raw = revision
+
+    key = reference["raw_key"].replace(
+        PRODUCTION_PREFIX,
+        TEST_PREFIX,
+        1,
+    )
+
+    reference["raw_key"] = key
+    reference["manifest_key"] = (
+        f"{key}.manifest.json"
+    )
+
+    manifest["s3"]["key"] = key
+
+    return reference, manifest, raw
+
+
+def test_isolated_manifest_read(revision):
+    reference, manifest, raw = isolated_revision(
+        revision
+    )
+
+    client = fake_client(
+        reference, manifest, raw
+    )
+
+    result = read_raw_manifest(
+        client,
+        reference,
+        prefix=TEST_PREFIX,
+    )
+
+    assert result == manifest
+
+    client.get_object.assert_called_once_with(
+        Bucket=reference["bucket"],
+        Key=reference["manifest_key"],
+        VersionId=reference["manifest_version_id"],
+    )
+
+
+def test_isolated_raw_download(revision, tmp_path):
+    reference, manifest, raw = isolated_revision(
+        revision
+    )
+
+    client = fake_client(
+        reference, manifest, raw
+    )
+
+    path = download_versioned_raw(
+        client,
+        reference,
+        tmp_path,
+        prefix=TEST_PREFIX,
+    )
+
+    assert Path(path).read_bytes() == raw
+    assert client.get_object.call_count == 2
+
+    assert client.get_object.call_args.kwargs == {
+        "Bucket": reference["bucket"],
+        "Key": reference["raw_key"],
+        "VersionId": reference["raw_version_id"],
+    }
+
+
+def test_default_rejects_test_reference(revision):
+    reference, manifest, raw = isolated_revision(
+        revision
+    )
+
+    client = fake_client(
+        reference, manifest, raw
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="key mismatch",
+    ):
+        read_raw_manifest(client, reference)
+
+    client.get_object.assert_not_called()
+
+
+def test_isolated_reader_rejects_production_reference(
+    revision,
+):
+    reference, manifest, raw = revision
+
+    client = fake_client(
+        reference, manifest, raw
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="key mismatch",
+    ):
+        read_raw_manifest(
+            client,
+            reference,
+            prefix=TEST_PREFIX,
+        )
+
+    client.get_object.assert_not_called()
+
+
+def test_isolated_reader_rejects_other_test_run(
+    revision,
+):
+    reference, manifest, raw = isolated_revision(
+        revision
+    )
+
+    client = fake_client(
+        reference, manifest, raw
+    )
+
+    other_prefix = (
+        "tmp/integration/r61d/" + "b" * 32
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="key mismatch",
+    ):
+        read_raw_manifest(
+            client,
+            reference,
+            prefix=other_prefix,
+        )
+
+    client.get_object.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        None,
+        "raw",
+        "tmp/integration",
+        "tmp/integration/r61d",
+        "tmp/integration/r61d/../raw",
+        "tmp/integration/r61d/invalid",
+        TEST_PREFIX + "/",
+    ],
+)
+def test_invalid_reader_prefix(revision, prefix):
+    reference, manifest, raw = revision
+
+    client = fake_client(
+        reference, manifest, raw
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Invalid revision prefix",
+    ):
+        read_raw_manifest(
+            client,
+            reference,
+            prefix=prefix,
+        )
+
+    client.get_object.assert_not_called()
+
+
+def test_isolated_reader_rejects_legacy_reference():
+    key = (
+        "raw/nyc_tlc/yellow/2024/01/"
+        "yellow_tripdata_2024-01.parquet"
+    )
+
+    reference = {
+        "data_month": "2024-01",
+        "bucket": "test-bucket",
+        "raw_key": key,
+        "raw_version_id": "raw-v1",
+        "manifest_key": f"{key}.manifest.json",
+    }
+
+    client = MagicMock()
+
+    with pytest.raises(
+        ValueError,
+        match="Legacy references are not allowed",
+    ):
+        read_raw_manifest(
+            client,
+            reference,
+            prefix=TEST_PREFIX,
+        )
+
+    client.get_object.assert_not_called()

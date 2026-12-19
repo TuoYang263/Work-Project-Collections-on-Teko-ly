@@ -8,12 +8,27 @@ import tempfile
 from pathlib import Path
 
 from scripts.load_nyc_yellow_taxi_data import generate_url
+from scripts.revision_aware_s3_ingestion import DEFAULT_PREFIX
 
 from scripts.s3_raw_ingestion import (
     build_raw_object_key,
     build_raw_manifest_key,
 )
 from scripts.load_nyc_yellow_taxi_data import _valid_parquet
+
+
+def _validate_revision_prefix(prefix: str) -> None:
+    if not isinstance(prefix, str):
+        raise ValueError("Invalid revision prefix")
+
+    if prefix == DEFAULT_PREFIX:
+        return
+
+    if not re.fullmatch(
+        r"tmp/integration/r61d/[0-9a-f]{32}",
+        prefix,
+    ):
+        raise ValueError("Invalid revision prefix")
 
 
 def _require_version_id(value, field: str) -> str:
@@ -27,8 +42,15 @@ def _require_version_id(value, field: str) -> str:
     return value
 
 
-def read_raw_manifest(s3_client, reference: dict) -> dict:
+def read_raw_manifest(
+    s3_client,
+    reference: dict,
+    *,
+    prefix: str = DEFAULT_PREFIX,
+) -> dict:
     """Verify legacy or revision-aware raw manifest."""
+
+    _validate_revision_prefix(prefix)
 
     data_month = reference["data_month"]
 
@@ -65,6 +87,12 @@ def read_raw_manifest(s3_client, reference: dict) -> dict:
         or "sha256" in reference
     )
 
+    if prefix != DEFAULT_PREFIX and not is_revision:
+        raise ValueError(
+            "Legacy references are not allowed "
+            "under an integration prefix"
+        )
+
     request = {"Bucket": bucket}
 
     if is_revision:
@@ -82,7 +110,7 @@ def read_raw_manifest(s3_client, reference: dict) -> dict:
         )
 
         expected_raw_key = (
-            f"raw/nyc_tlc/yellow/revisions/"
+            f"{prefix}/"
             f"{year:04d}/{month:02d}/{digest}.parquet"
         )
 
@@ -195,10 +223,17 @@ def download_versioned_raw(
     s3_client,
     reference: dict,
     output_dir: str | Path,
+    *,
+    prefix: str = DEFAULT_PREFIX,
 ) -> str:
     """Download and verify an exact S3 raw object version."""
 
-    manifest = read_raw_manifest(s3_client, reference)
+    manifest = read_raw_manifest(
+        s3_client,
+        reference,
+        prefix=prefix,
+    )
+
     metadata = manifest["s3"]
     version_id = metadata["version_id"]
 
