@@ -28,11 +28,14 @@ DAG_ID = "nyc_taxi_medallion_delta"
 EXPECTED_TASKS = [
     "validate_execution_contract",
     "route_execution",
+    "ingest_raw_to_s3",
     "bronze_ingest_delta",
     "silver_clean_delta",
+    "prepare_gold_release",
     "gold_aggregate_delta",
-    "export_gold_to_bigquery",
+    "publish_full_refresh",
     "gold_backfill_delta",
+    "quality_backfill",
 ]
 
 
@@ -67,11 +70,13 @@ def test_dag_loading():
 
     contract_consumers = [
         "route_execution",
+        "ingest_raw_to_s3",
         "bronze_ingest_delta",
         "silver_clean_delta",
         "gold_aggregate_delta",
-        "export_gold_to_bigquery",
+        "publish_full_refresh",
         "gold_backfill_delta",
+        "quality_backfill",
     ]
 
     for task_id in contract_consumers:
@@ -108,9 +113,9 @@ def test_dag_loading():
         "gold_aggregate_delta"
     )
 
-    export_bq = dag.get_task(
-        "export_gold_to_bigquery"
-    )
+    publish = dag.get_task("publish_full_refresh")
+    ingestion = dag.get_task("ingest_raw_to_s3")
+    release = dag.get_task("prepare_gold_release")
 
     gold_backfill = dag.get_task(
         "gold_backfill_delta"
@@ -121,36 +126,36 @@ def test_dag_loading():
     )
 
     assert route.downstream_task_ids == {
-        "bronze_ingest_delta",
+        "ingest_raw_to_s3",
         "gold_backfill_delta",
     }
+    assert bronze.task_id in ingestion.downstream_task_ids
 
     assert silver.task_id in (
         bronze.downstream_task_ids
     )
 
-    assert gold.task_id in (
-        silver.downstream_task_ids
-    )
+    assert release.task_id in silver.downstream_task_ids
+    assert gold.task_id in release.downstream_task_ids
 
-    assert export_bq.task_id in (
+    assert publish.task_id in (
         gold.downstream_task_ids
     )
 
     assert (
-        "export_gold_to_bigquery"
+        "publish_full_refresh"
         not in gold_backfill.downstream_task_ids
     )
 
     assert (
         gold_backfill.downstream_task_ids
-        == set()
+        == {"quality_backfill"}
     )
 
     print("PASS: DAG imports without the heavy pipeline")
     print("PASS: Full-refresh topology")
     print("PASS: Gold-only backfill topology")
-    print("PASS: Backfill does not reach export")
+    print("PASS: Backfill does not reach full publication")
     print("PASS: max_active_runs=1")
 
     return dag
@@ -228,7 +233,7 @@ def test_execution_routing(dag):
     assert route_callable(
         execution_contract=
             full_refresh_contract,
-    ) == "bronze_ingest_delta"
+    ) == "ingest_raw_to_s3"
 
     backfill_contract = {
         "mode": "BACKFILL",
@@ -288,7 +293,7 @@ def test_execution_routing(dag):
     assert_no_heavy_pipeline_import()
 
     print(
-        "PASS: Full refresh routes to Bronze"
+        "PASS: Full refresh routes to raw ingestion"
     )
     print(
         "PASS: Gold-only backfill routes to Gold"

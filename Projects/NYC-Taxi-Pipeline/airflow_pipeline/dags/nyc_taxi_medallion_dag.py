@@ -36,6 +36,10 @@ from scripts.run_lifecycle import (
     mark_pipeline_failure,
 )
 from scripts.gold_release_plan import build_gold_release_spec
+from scripts.refresh_execution import (
+    CONF_KEY, bound_pending, rolling_contract, check_inputs, capture_published_lineage,
+)
+from scripts.refresh_state_store import RefreshStateStore
 
 from scripts import get_logger  # or scripts.logger, both ok
 
@@ -56,10 +60,13 @@ def validate_execution_contract(**context):
 
     dag_run_conf = dict(dag_run.conf or {}) if dag_run is not None else {}
 
-    contract = build_current_execution_contract(
-        settings=project_config.SETTINGS,
-        dag_run_conf=dag_run_conf,
-    )
+    if CONF_KEY in dag_run_conf:
+        contract = rolling_contract(_pending_for_run(dag_run))
+    else:
+        contract = build_current_execution_contract(
+            settings=project_config.SETTINGS,
+            dag_run_conf=dag_run_conf,
+        )
 
     airflow_run_id = dag_run.run_id if dag_run is not None else "<no-dag-run>"
 
@@ -73,6 +80,59 @@ def validate_execution_contract(**context):
     )
 
     return contract
+
+
+def _pending_for_run(dag_run):
+    return bound_pending(
+        RefreshStateStore(), dag_id=dag_run.dag_id,
+        run_id=dag_run.run_id, conf=dict(dag_run.conf or {}),
+    )
+
+
+def resolve_raw_inputs(execution_contract, **context):
+    dag_run = context["dag_run"]
+    if CONF_KEY not in (dag_run.conf or {}):
+        return run_raw_ingestion(execution_contract=execution_contract)
+    # Controlled refresh reads the already pinned immutable S3 revisions.
+    # No legacy ingestion, mutable latest-object lookup or arbitrary overrides.
+    return check_inputs(_pending_for_run(dag_run), execution_contract)
+
+
+def execute_bronze(execution_contract, raw_references, **context):
+    dag_run = context["dag_run"]
+    if CONF_KEY in (dag_run.conf or {}):
+        if raw_references is None:
+            raise ValueError("Missing controlled raw inputs")
+        check_inputs(_pending_for_run(dag_run), execution_contract, raw_references)
+    submit_stage(stage="bronze", execution_contract=execution_contract,
+                 raw_references=raw_references)
+    # Only a successfully completed Bronze subprocess can return these inputs.
+    return raw_references
+
+
+def execute_publish(execution_contract, release_spec, bronze_references, **context):
+    dag_run = context["dag_run"]
+    pending = None
+    if CONF_KEY in (dag_run.conf or {}):
+        pending = _pending_for_run(dag_run)
+        if bronze_references is None:
+            raise ValueError("Missing controlled Bronze evidence")
+        check_inputs(pending, execution_contract, bronze_references)
+        if release_spec != build_gold_release_spec(
+            dag_id=dag_run.dag_id, run_id=dag_run.run_id, base_dir=project_config.BASE_DIR
+        ):
+            raise ValueError("Gold release specification differs from bound run")
+    submit_stage(stage="publish", execution_contract=execution_contract,
+                 release_spec=release_spec)
+    if pending is not None:
+        # Recheck the reservation after the subprocess, before recording proof.
+        if _pending_for_run(dag_run) != pending:
+            raise ValueError("Refresh reservation changed during publish")
+        capture_published_lineage(
+            pending, execution_contract=execution_contract,
+            bronze_references=bronze_references, release_spec=release_spec,
+            base_dir=project_config.BASE_DIR,
+        )
 
 
 def route_execution(
@@ -143,7 +203,7 @@ with DAG(
     on_success_callback=on_pipeline_success,
     on_failure_callback=on_pipeline_failure,
     default_args=default_args,
-    description="NYC V2 S3-to-Delta Medallion; serving pending",
+    description="NYC V2 manual configured or reserved rolling refresh; Delta Gold",
     schedule_interval=None,  # manual trigger for now
     catchup=False,
     max_active_runs=1,
@@ -166,7 +226,7 @@ with DAG(
 
     raw_ingestion = PythonOperator(
         task_id="ingest_raw_to_s3",
-        python_callable=run_raw_ingestion,
+        python_callable=resolve_raw_inputs,
         op_kwargs={
             "execution_contract": execution_contract.output,
         },
@@ -183,9 +243,8 @@ with DAG(
 
     bronze = PythonOperator(
         task_id="bronze_ingest_delta",
-        python_callable=submit_stage,
+        python_callable=execute_bronze,
         op_kwargs={
-            "stage": "bronze",
             "execution_contract": execution_contract.output,
             "raw_references": raw_ingestion.output,
         },
@@ -219,11 +278,11 @@ with DAG(
 
     publish_full_refresh = PythonOperator(
         task_id="publish_full_refresh",
-        python_callable=submit_stage,
+        python_callable=execute_publish,
         op_kwargs={
-            "stage": "publish",
             "execution_contract": execution_contract.output,
             "release_spec": release_spec.output,
+            "bronze_references": bronze.output,
         },
         retries=0,
     )
@@ -239,7 +298,7 @@ with DAG(
 
     execution_contract >> route
 
-    # Full Refresh: quality is the terminal task until AWS serving exists.
+    # Full refresh: publish validated local Gold and record controlled lineage.
     route >> raw_ingestion >> bronze
     bronze >> silver >> release_spec >> gold
     gold >> publish_full_refresh

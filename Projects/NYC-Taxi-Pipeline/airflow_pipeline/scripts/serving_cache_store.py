@@ -51,7 +51,7 @@ def _fsync_directory(path):
 
 
 @contextmanager
-def _publish_lock(root):
+def _publish_lock(root, *, blocking=True):
     # Keep the lock file: removing it can create
     # two independently locked inodes.
     _ensure_directory(root)
@@ -63,7 +63,7 @@ def _publish_lock(root):
     )
 
     with os.fdopen(fd, "a+b") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
 
         try:
             yield

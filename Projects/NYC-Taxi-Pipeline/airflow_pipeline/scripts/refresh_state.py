@@ -1,9 +1,4 @@
-"""R6.3B: immutable refresh state contract and strict JSON serialization.
-
-A committed record is evidence of a delivered release; constructing the record
-does NOT authorize publication or prove delivery. The commit/reconciliation
-operation belongs to R6.3C.
-"""
+"""Immutable refresh state; structural validation does not prove delivery."""
 
 from __future__ import annotations
 
@@ -255,6 +250,7 @@ class RefreshState:
     revision: int = 0
     committed: CommittedWatermark | None = None
     pending: PendingCandidate | None = None
+    initial_predecessor: DeliveryIdentity | None = None
 
     def __post_init__(self) -> None:
         _require(
@@ -272,6 +268,13 @@ class RefreshState:
         _require(
             self.revision != 0 or (self.committed is None and self.pending is None),
             "Revision zero must be an empty initial state",
+        )
+        _require(
+            self.initial_predecessor is None or (
+                isinstance(self.initial_predecessor, DeliveryIdentity)
+                and self.committed is None and self.revision > 0
+            ),
+            "Initial predecessor is only valid before the first commit",
         )
         if self.committed is not None and self.pending is not None:
             _require(
@@ -364,29 +367,36 @@ def _record_from_dict(value: object, *, committed: bool) -> PendingCandidate | C
 
 
 def state_to_dict(state: RefreshState) -> dict:
-    return {
+    record = {
         "schema_version": SCHEMA_VERSION,
         "revision": state.revision,
         "committed": _record_to_dict(state.committed) if state.committed else None,
         "pending": _record_to_dict(state.pending) if state.pending else None,
     }
 
+    # V1 records remain byte-compatible. V2 explicitly represents the historical
+    # predecessor; it is not a fabricated committed source watermark.
+    if state.initial_predecessor is not None:
+        record["schema_version"] = 2
+        record["initial_predecessor"] = state.initial_predecessor.as_active_pointer()
+    return record
+
 
 def state_from_dict(value: object) -> RefreshState:
     """Fail closed on unknown versions, malformed fields or inconsistent identity."""
     try:
-        record = _object(value, {"schema_version", "revision", "committed", "pending"})
-        _require(
-            type(record["schema_version"]) is int
-            and record["schema_version"] == SCHEMA_VERSION,
-            "Unsupported refresh state schema",
-        )
+        fields = {"schema_version", "revision", "committed", "pending"}
+        version = value.get("schema_version") if type(value) is dict else None
+        _require(type(version) is int and version in (1, 2), "Unsupported refresh state schema")
+        record = _object(value, fields | ({"initial_predecessor"} if version == 2 else set()))
         state = RefreshState(
             revision=record["revision"],
             committed=_record_from_dict(record["committed"], committed=True)
             if record["committed"] is not None else None,
             pending=_record_from_dict(record["pending"], committed=False)
             if record["pending"] is not None else None,
+            initial_predecessor=DeliveryIdentity.from_active_pointer(record["initial_predecessor"])
+            if version == 2 else None,
         )
         _require(state_to_dict(state) == record, "Non-canonical refresh state")
         return state

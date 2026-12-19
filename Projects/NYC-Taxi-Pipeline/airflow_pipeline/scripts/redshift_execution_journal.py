@@ -1,7 +1,5 @@
 """Cloud execution journal backed by DynamoDB."""
 
-import re
-
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -9,15 +7,10 @@ from botocore.exceptions import ClientError
 
 from scripts.redshift_sql_executor import (
     ACTIVE_STATES,
+    NAMESPACE_ARN,
     TERMINAL_STATES,
     ExecutionStopped,
     validate_transition,
-)
-
-NAMESPACE_ARN = re.compile(
-    r"arn:aws:redshift-serverless:eu-central-1:"
-    r"[0-9]{12}:namespace/"
-    r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z"
 )
 
 

@@ -5,8 +5,7 @@ import re
 
 from scripts.redshift_load_coordinator import build_operations
 from scripts.redshift_reconciliation import BUSINESS_METRICS
-from scripts.redshift_execution_journal import NAMESPACE_ARN
-from scripts.redshift_sql_executor import WORKGROUP_ARN, fingerprint
+from scripts.redshift_sql_executor import NAMESPACE_ARN, WORKGROUP_ARN, fingerprint
 
 
 def require(condition, message):

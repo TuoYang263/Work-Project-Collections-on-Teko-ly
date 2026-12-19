@@ -16,6 +16,12 @@ WORKGROUP_ARN = re.compile(
     r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z"
 )
 
+NAMESPACE_ARN = re.compile(
+    r"arn:aws:redshift-serverless:eu-central-1:"
+    r"[0-9]{12}:namespace/"
+    r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z"
+)
+
 ACTIVE_STATES = {
     "SUBMITTED",
     "PICKED",

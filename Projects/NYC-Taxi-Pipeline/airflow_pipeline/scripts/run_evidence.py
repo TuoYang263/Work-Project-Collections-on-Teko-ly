@@ -43,7 +43,9 @@ def _record_path(run_id: str, directory: Path, *, dag_id: str | None = None) -> 
 
 
 @contextmanager
-def evidence_write_lock(run_id: str, *, directory: Path = DEFAULT_RUN_EVIDENCE_DIR) -> Iterator[None]:
+def evidence_write_lock(
+    run_id: str, *, directory: Path = DEFAULT_RUN_EVIDENCE_DIR, blocking: bool = True,
+) -> Iterator[None]:
     """Serialize cooperating writers for a run_id, across V1 and V2 namespaces.
 
     Never delete .lock files: unlinking allows concurrent writers to lock different inodes.
@@ -54,15 +56,27 @@ def evidence_write_lock(run_id: str, *, directory: Path = DEFAULT_RUN_EVIDENCE_D
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_path = lock_dir / f"{hashlib.sha256(run_id.encode('utf-8')).hexdigest()}.lock"
     with lock_path.open("a+b") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         try:
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def _sync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _write_atomic(path: Path, record: Mapping[str, Any]) -> None:
+    # V2 namespace and evidence directory may be created by the first run.
     path.parent.mkdir(parents=True, exist_ok=True)
+    _sync_directory(path.parent.parent)
+    if path.parent.name == "v2":
+        _sync_directory(path.parent.parent.parent)
     fd, temp_name = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -71,6 +85,7 @@ def _write_atomic(path: Path, record: Mapping[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_name, path)
+        _sync_directory(path.parent)
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
@@ -138,6 +153,18 @@ def load_run_evidence(
     return record
 
 
+def load_durable_run_evidence(
+    run_id: str, *, dag_id: str, directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
+) -> dict[str, Any]:
+    """Recover a potentially visible but unacknowledged atomic replacement."""
+    with evidence_write_lock(run_id, directory=directory, blocking=False):
+        record = load_run_evidence(run_id, dag_id=dag_id, directory=directory)
+        path = _record_path(run_id, directory, dag_id=dag_id)
+        for folder in (path.parent, path.parent.parent, path.parent.parent.parent):
+            _sync_directory(folder)
+        return record
+
+
 def _finalize_locked(
     run_id: str,
     status: str,
@@ -176,3 +203,24 @@ def finalize_run_evidence(
             run_id, status, failure_stage=failure_stage,
             directory=directory, finished_at=finished_at, dag_id=dag_id,
         )
+
+
+def record_refresh_lineage(
+    run_id: str, dag_id: str, lineage: Mapping[str, Any],
+    *, directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
+) -> None:
+    """Attach the actual publish-task receipt once, using the existing run lock.
+
+    The controlled DAG is the trusted writer. A terminal record is immutable.
+    This is storage, not a substitute for validating lineage at commit.
+    """
+    with evidence_write_lock(run_id, directory=directory):
+        record = load_run_evidence(run_id, dag_id=dag_id, directory=directory)
+        if record.get("status") != "RUNNING":
+            raise RuntimeError("Cannot attach lineage to a terminal run")
+        if "refresh_lineage" in record:
+            if record["refresh_lineage"] != lineage:
+                raise RuntimeError("Refresh lineage is already recorded")
+            # A previous replace may have succeeded before fsync failed.
+        record["refresh_lineage"] = dict(lineage)
+        _write_atomic(_record_path(run_id, directory, dag_id=dag_id), record)

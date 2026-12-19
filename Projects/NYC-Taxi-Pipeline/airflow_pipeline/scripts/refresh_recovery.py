@@ -70,11 +70,13 @@ def decide_recovery(state: RefreshState, observed: CacheObservation) -> Recovery
                 return RecoveryAction.STOP
             return RecoveryAction.COMMIT
 
-    # An absent cache is only an acceptable baseline before the first commit.
+    # Before the first commit, a historical cache is accepted only if its
+    # exact identity was explicitly recorded. It supplies no source watermark.
+    predecessor = committed.delivery if committed else state.initial_predecessor
     baseline = (
-        observed.status is ObservationStatus.ABSENT if committed is None
+        observed.status is ObservationStatus.ABSENT if predecessor is None
         else observed.status is ObservationStatus.VERIFIED
-        and observed.identity == committed.delivery
+        and observed.identity == predecessor
     )
     if not baseline:
         return RecoveryAction.STOP

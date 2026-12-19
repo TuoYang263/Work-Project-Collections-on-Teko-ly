@@ -190,6 +190,29 @@ class RefreshStateStore:
             self._write_locked(updated)
             return updated
 
+    def bind_initial_predecessor(
+        self, delivery: DeliveryIdentity, *, expected_revision: int
+    ) -> RefreshState:
+        """Explicitly adopt a verified historical cache, never a source watermark."""
+        if not isinstance(delivery, DeliveryIdentity):
+            raise RefreshStateError("Expected verified historical cache identity")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise RefreshStateError("Invalid expected revision")
+        with self._locked():
+            current = self._read_locked()
+            if current.revision != expected_revision:
+                raise RefreshStateConflict("Stale refresh state revision; reload")
+            if current.committed is not None or current.pending is not None:
+                raise RefreshStateConflict("Historical baseline must precede candidate preparation")
+            if current.initial_predecessor is not None:
+                if current.initial_predecessor == delivery:
+                    return current
+                raise RefreshStateConflict("Historical baseline is already bound")
+            updated = replace(current, revision=current.revision + 1,
+                              initial_predecessor=delivery)
+            self._write_locked(updated)
+            return updated
+
     def begin_candidate(
         self, candidate: RefreshCandidate, *, expected_revision: int
     ) -> RefreshState:
@@ -311,6 +334,6 @@ class RefreshStateStore:
             pending = self._pending(current, candidate_id)
             committed = validate_commit_evidence(pending, evidence)
             updated = replace(current, revision=current.revision + 1,
-                              committed=committed, pending=None)
+                              committed=committed, pending=None, initial_predecessor=None)
             self._write_locked(updated)
             return updated
