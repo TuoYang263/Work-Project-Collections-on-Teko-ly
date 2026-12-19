@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from scripts.load_nyc_yellow_taxi_data import generate_url
-from scripts.revision_aware_s3_ingestion import DEFAULT_PREFIX
+from scripts.raw_revision_contract import DEFAULT_PREFIX, build_revision_key
 
 from scripts.s3_raw_ingestion import (
     build_raw_object_key,
@@ -109,10 +109,7 @@ def read_raw_manifest(
             "manifest_version_id",
         )
 
-        expected_raw_key = (
-            f"{prefix}/"
-            f"{year:04d}/{month:02d}/{digest}.parquet"
-        )
+        expected_raw_key = build_revision_key(data_month, digest, prefix=prefix)
 
         expected_manifest_key = (
             f"{expected_raw_key}.manifest.json"

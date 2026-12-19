@@ -10,6 +10,7 @@ from pathlib import Path
 from botocore.exceptions import ClientError
 
 from scripts.revision_aware_downloader import StagedRevision
+from scripts.raw_revision_contract import DEFAULT_PREFIX, build_revision_key
 from scripts.load_nyc_yellow_taxi_data import (
     generate_url,
     _valid_parquet,
@@ -18,9 +19,6 @@ from scripts.s3_raw_ingestion import (
     get_raw_object_metadata,
     publish_raw_manifest,
 )
-
-
-DEFAULT_PREFIX = "raw/nyc_tlc/yellow/revisions"
 
 
 def ingest_revision(
@@ -66,10 +64,7 @@ def ingest_revision(
         bytes.fromhex(digest)
     ).decode("ascii")
 
-    key = (
-        f"{prefix}/"
-        f"{year:04d}/{number:02d}/{digest}.parquet"
-    )
+    key = build_revision_key(month, digest, prefix=prefix)
 
     manifest_key = f"{key}.manifest.json"
 
