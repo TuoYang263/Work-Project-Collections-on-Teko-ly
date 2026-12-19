@@ -1,11 +1,13 @@
 """Read and validate S3 raw manifests for Bronze."""
-
+import re
 import os
 import json
 import base64
 import hashlib
 import tempfile
 from pathlib import Path
+
+from scripts.load_nyc_yellow_taxi_data import generate_url
 
 from scripts.s3_raw_ingestion import (
     build_raw_object_key,
@@ -14,39 +16,113 @@ from scripts.s3_raw_ingestion import (
 from scripts.load_nyc_yellow_taxi_data import _valid_parquet
 
 
+def _require_version_id(value, field: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or value == "null"
+    ):
+        raise ValueError(f"Invalid {field}")
+
+    return value
+
+
 def read_raw_manifest(s3_client, reference: dict) -> dict:
-    """Verify that the manifest identifies the requested raw version."""
+    """Verify legacy or revision-aware raw manifest."""
 
     data_month = reference["data_month"]
 
-    try:
-        year_text, month_text = data_month.split("-")
-        year = int(year_text)
-        month = int(month_text)
+    if (
+        not isinstance(data_month, str)
+        or not re.fullmatch(
+            r"[0-9]{4}-(0[1-9]|1[0-2])",
+            data_month,
+        )
+    ):
+        raise ValueError("Invalid data month")
 
-        if year < 2009 or data_month != f"{year:04d}-{month:02d}":
-            raise ValueError("Invalid data month")
+    year, month = map(int, data_month.split("-"))
 
-        expected_raw_key = build_raw_object_key(year, month)
-        expected_manifest_key = build_raw_manifest_key(year, month)
+    if year < 2009:
+        raise ValueError("Invalid data month")
 
-    except (ValueError, AttributeError) as exc:
-        raise ValueError(f"Invalid data month: {data_month!r}") from exc
+    raw_version = _require_version_id(
+        reference.get("raw_version_id"),
+        "raw_version_id",
+    )
+
+    bucket = reference.get("bucket")
+
+    if not isinstance(bucket, str) or not bucket.strip():
+        raise ValueError("Invalid S3 bucket")
+
+    legacy_key = build_raw_object_key(year, month)
+
+    # Legacy references remain supported only at the
+    # exact legacy object path.
+    is_revision = (
+        reference.get("raw_key") != legacy_key
+        or "sha256" in reference
+    )
+
+    request = {"Bucket": bucket}
+
+    if is_revision:
+        digest = reference.get("sha256")
+
+        if (
+            not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        ):
+            raise ValueError("Invalid revision SHA-256")
+
+        manifest_version = _require_version_id(
+            reference.get("manifest_version_id"),
+            "manifest_version_id",
+        )
+
+        expected_raw_key = (
+            f"raw/nyc_tlc/yellow/revisions/"
+            f"{year:04d}/{month:02d}/{digest}.parquet"
+        )
+
+        expected_manifest_key = (
+            f"{expected_raw_key}.manifest.json"
+        )
+
+        request["VersionId"] = manifest_version
+
+    else:
+        expected_raw_key = legacy_key
+        expected_manifest_key = build_raw_manifest_key(
+            year, month
+        )
 
     if (
-        reference["raw_key"] != expected_raw_key
-        or reference["manifest_key"] != expected_manifest_key
+        reference.get("raw_key") != expected_raw_key
+        or reference.get("manifest_key")
+        != expected_manifest_key
     ):
         raise ValueError("S3 raw reference key mismatch")
 
-    response = s3_client.get_object(
-        Bucket=reference["bucket"],
-        Key=expected_manifest_key,
-    )
+    request["Key"] = expected_manifest_key
+
+    response = s3_client.get_object(**request)
 
     body = response["Body"]
+
     try:
+        if (
+            is_revision
+            and response.get("VersionId")
+            != manifest_version
+        ):
+            raise ValueError(
+                "S3 returned unexpected manifest version"
+            )
+
         payload = body.read(65537)
+
     finally:
         body.close()
 
@@ -55,8 +131,11 @@ def read_raw_manifest(s3_client, reference: dict) -> dict:
 
     try:
         manifest = json.loads(payload)
+
     except (ValueError, UnicodeDecodeError) as exc:
-        raise ValueError("Invalid S3 manifest JSON") from exc
+        raise ValueError(
+            "Invalid S3 manifest JSON"
+        ) from exc
 
     if not isinstance(manifest, dict):
         raise ValueError("Invalid S3 manifest structure")
@@ -64,23 +143,50 @@ def read_raw_manifest(s3_client, reference: dict) -> dict:
     metadata = manifest.get("s3")
     verification = manifest.get("verification")
 
-    if not isinstance(metadata, dict) or not isinstance(verification, dict):
+    if (
+        not isinstance(metadata, dict)
+        or not isinstance(verification, dict)
+    ):
         raise ValueError("Invalid S3 manifest structure")
 
+    expected_schema = 2 if is_revision else 1
+
     if (
-        manifest.get("schema_version") != 1
+        type(manifest.get("schema_version")) is not int
+        or manifest["schema_version"] != expected_schema
         or manifest.get("data_month") != data_month
-        or metadata.get("bucket") != reference["bucket"]
+        or metadata.get("bucket") != bucket
         or metadata.get("key") != expected_raw_key
-        or metadata.get("version_id") != reference["raw_version_id"]
-        or not metadata.get("version_id")
+        or metadata.get("version_id") != raw_version
         or not metadata.get("checksum_sha256")
         or type(metadata.get("size_bytes")) is not int
         or metadata["size_bytes"] <= 0
         or metadata.get("encryption") != "AES256"
         or verification.get("result") != "PASS"
     ):
-        raise ValueError("S3 manifest does not match requested raw version")
+        raise ValueError(
+            "S3 manifest does not match requested raw version"
+        )
+
+    if is_revision:
+        expected_checksum = base64.b64encode(
+            bytes.fromhex(digest)
+        ).decode("ascii")
+
+        if (
+            manifest.get("sha256") != digest
+            or metadata["checksum_sha256"]
+            != expected_checksum
+            or manifest.get("source_url")
+            != generate_url(year, month)
+            or manifest.get("source")
+            != "NYC TLC Yellow Taxi"
+            or verification.get("scope")
+            != "local_vs_s3"
+        ):
+            raise ValueError(
+                "S3 revision manifest identity mismatch"
+            )
 
     return manifest
 
