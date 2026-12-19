@@ -287,3 +287,30 @@ class RefreshStateStore:
             return replace(pending, expected_delivery=delivery)
 
         return self._update_pending(expected_revision, transition)
+
+    def commit_verified_delivery(self, candidate_id, evidence, *, expected_revision):
+        """Commit externally verified evidence; not a production verifier."""
+        from scripts.refresh_commit import (
+            VerifiedDeliveryEvidence, matches_committed, validate_commit_evidence,
+        )
+
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise RefreshStateError("Invalid expected revision")
+        if not isinstance(evidence, VerifiedDeliveryEvidence):
+            raise RefreshStateError("Verified delivery evidence required")
+        if candidate_id != evidence.candidate_id:
+            raise RefreshStateError("Candidate identity mismatch")
+        with self._locked():
+            current = self._read_locked()
+            if current.revision != expected_revision:
+                raise RefreshStateConflict("Stale refresh state revision; reload")
+            if current.pending is None:
+                if current.committed is not None and matches_committed(current.committed, evidence):
+                    return current
+                raise RefreshStateConflict("No matching pending or committed candidate")
+            pending = self._pending(current, candidate_id)
+            committed = validate_commit_evidence(pending, evidence)
+            updated = replace(current, revision=current.revision + 1,
+                              committed=committed, pending=None)
+            self._write_locked(updated)
+            return updated
