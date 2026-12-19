@@ -677,10 +677,6 @@ def write_gold(
         df = df.filter(reduce(lambda a, b: a & b, filters))
 
     # Time Range Filtering
-    year = int(execution_contract["year"])
-
-    months = [int(month) for month in execution_contract["months"]]
-
     logical_window = execution_contract["logical_window"]
 
     window_start = logical_window["start"]
@@ -707,9 +703,6 @@ def write_gold(
         window_start=window_start,
         window_end_exclusive=window_end_exclusive,
     )
-
-    print(f"Year: {year}")
-    print(f"Month: {months}")
 
     log_spark_baseline(
         spark=spark,
