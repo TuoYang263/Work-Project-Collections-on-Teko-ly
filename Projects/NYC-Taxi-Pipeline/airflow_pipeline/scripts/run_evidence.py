@@ -4,6 +4,7 @@ Linux / WSL only: fcntl advisory locks require cooperating writers and a shared
 filesystem with functioning flock support (verify Docker volume semantics).
 Existing V1 JSON remains byte-for-byte untouched until explicitly reconciled.
 """
+
 from __future__ import annotations
 
 import fcntl
@@ -39,12 +40,19 @@ def _record_path(run_id: str, directory: Path, *, dag_id: str | None = None) -> 
         return directory / f"{hashlib.sha256(run_id.encode('utf-8')).hexdigest()}.json"
     _require_id("dag_id", dag_id)
     identity = json.dumps([dag_id, run_id], ensure_ascii=False, separators=(",", ":"))
-    return directory / "v2" / f"{hashlib.sha256(identity.encode('utf-8')).hexdigest()}.json"
+    return (
+        directory
+        / "v2"
+        / f"{hashlib.sha256(identity.encode('utf-8')).hexdigest()}.json"
+    )
 
 
 @contextmanager
 def evidence_write_lock(
-    run_id: str, *, directory: Path = DEFAULT_RUN_EVIDENCE_DIR, blocking: bool = True,
+    run_id: str,
+    *,
+    directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
+    blocking: bool = True,
 ) -> Iterator[None]:
     """Serialize cooperating writers for a run_id, across V1 and V2 namespaces.
 
@@ -81,7 +89,9 @@ def _write_atomic(path: Path, record: Mapping[str, Any]) -> None:
     _sync_directory(path.parent.parent)
     if path.parent.name == "v2":
         _sync_directory(path.parent.parent.parent)
-    fd, temp_name = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=str(path.parent))
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f"{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(dict(record), handle, sort_keys=True, indent=2)
@@ -103,7 +113,13 @@ def start_run_evidence(
     started_at: str | None = None,
     dag_id: str | None = None,
 ) -> dict[str, Any]:
-    required = {"mode", "logical_window", "read_scope", "write_scope", "rerun_semantics"}
+    required = {
+        "mode",
+        "logical_window",
+        "read_scope",
+        "write_scope",
+        "rerun_semantics",
+    }
     missing = sorted(required - set(execution_contract.keys()))
     if missing:
         raise ValueError(f"Execution contract missing fields: {missing}")
@@ -158,7 +174,10 @@ def load_run_evidence(
 
 
 def load_durable_run_evidence(
-    run_id: str, *, dag_id: str, directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
+    run_id: str,
+    *,
+    dag_id: str,
+    directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
 ) -> dict[str, Any]:
     """Recover a potentially visible but unacknowledged atomic replacement."""
     with evidence_write_lock(run_id, directory=directory, blocking=False):
@@ -197,21 +216,47 @@ def finalize_run_evidence(
     directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
     finished_at: str | None = None,
     dag_id: str | None = None,
+    allow_same_terminal: bool = False,
 ) -> dict[str, Any]:
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"Unsupported terminal status: {status}")
     if status == "FAILED" and not failure_stage:
         raise ValueError("FAILED run requires failure_stage")
     with evidence_write_lock(run_id, directory=directory):
+        if allow_same_terminal:
+            if dag_id is None:
+                raise ValueError("Idempotent callback requires exact V2 identity")
+            record = load_run_evidence(run_id, dag_id=dag_id, directory=directory)
+            if (
+                record.get("status") == status
+                and record.get("finished_at")
+                and record.get("failure_stage")
+                == (failure_stage if status == "FAILED" else None)
+            ):
+                path = _record_path(run_id, directory, dag_id=dag_id)
+                for folder in (
+                    path.parent,
+                    path.parent.parent,
+                    path.parent.parent.parent,
+                ):
+                    _sync_directory(folder)
+                return record
         return _finalize_locked(
-            run_id, status, failure_stage=failure_stage,
-            directory=directory, finished_at=finished_at, dag_id=dag_id,
+            run_id,
+            status,
+            failure_stage=failure_stage,
+            directory=directory,
+            finished_at=finished_at,
+            dag_id=dag_id,
         )
 
 
 def record_refresh_lineage(
-    run_id: str, dag_id: str, lineage: Mapping[str, Any],
-    *, directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
+    run_id: str,
+    dag_id: str,
+    lineage: Mapping[str, Any],
+    *,
+    directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
 ) -> None:
     """Attach the actual publish-task receipt once, using the existing run lock.
 
@@ -228,3 +273,93 @@ def record_refresh_lineage(
             # A previous replace may have succeeded before fsync failed.
         record["refresh_lineage"] = dict(lineage)
         _write_atomic(_record_path(run_id, directory, dag_id=dag_id), record)
+
+
+# Automatic ETL uses one existing evidence journal, not another state store.
+AUTOMATIC_STAGES = ("bronze", "silver", "gold", "publish")
+_STAGE_OUTCOMES = {"STARTED", "EXITED_SUCCESS", "EXITED_FAILURE"}
+
+
+def _supervised_stages(record):
+    stages = record.get("supervised_stages")
+    if stages is None:
+        if "supervised_stages" in record:
+            raise RuntimeError("Invalid supervised stage evidence")
+        return {}
+    if (
+        not isinstance(stages, dict)
+        or set(stages) != set(AUTOMATIC_STAGES[: len(stages)])
+        or any(
+            type(value) is not str or value not in _STAGE_OUTCOMES
+            for value in stages.values()
+        )
+    ):
+        raise RuntimeError("Invalid supervised stage evidence")
+    if any(
+        stages[stage] != "EXITED_SUCCESS"
+        for stage in AUTOMATIC_STAGES[: max(0, len(stages) - 1)]
+    ):
+        raise RuntimeError("Unresolved predecessor in supervised stage evidence")
+    return stages
+
+
+def start_supervised_stage(
+    run_id, dag_id, stage, *, directory=DEFAULT_RUN_EVIDENCE_DIR
+):
+    """Persist launch intent before spawning (including duplicate try_number=1)."""
+    with evidence_write_lock(run_id, directory=directory):
+        record = load_run_evidence(run_id, dag_id=dag_id, directory=directory)
+        stages = _supervised_stages(record)
+        if (
+            record.get("status") != "RUNNING"
+            or record.get("finished_at") is not None
+            or len(stages) >= len(AUTOMATIC_STAGES)
+            or stage != AUTOMATIC_STAGES[len(stages)]
+            or any(value != "EXITED_SUCCESS" for value in stages.values())
+        ):
+            raise RuntimeError(
+                "Automatic stage already launched or predecessor unresolved"
+            )
+        record["supervised_stages"] = {**stages, stage: "STARTED"}
+        _write_atomic(_record_path(run_id, directory, dag_id=dag_id), record)
+
+
+def record_supervised_exit(
+    run_id, dag_id, stage, *, succeeded, directory=DEFAULT_RUN_EVIDENCE_DIR
+):
+    """Trusted supervisor reports an observed, reaped and absent local group.
+
+    Never use a process ID read from a previous journal as proof. A crashed
+    supervisor or missing receipt leaves STARTED, requiring external recovery.
+    """
+    if type(succeeded) is not bool:
+        raise ValueError("Expected observed exit outcome")
+    with evidence_write_lock(run_id, directory=directory):
+        record = load_run_evidence(run_id, dag_id=dag_id, directory=directory)
+        stages = _supervised_stages(record)
+        if record.get("status") != "RUNNING" or stages.get(stage) != "STARTED":
+            raise RuntimeError("Stage exit receipt cannot overwrite existing evidence")
+        record["supervised_stages"] = {
+            **stages,
+            stage: "EXITED_SUCCESS" if succeeded else "EXITED_FAILURE",
+        }
+        _write_atomic(_record_path(run_id, directory, dag_id=dag_id), record)
+
+
+def supervised_stage_status(record):
+    """Observation of supervised local groups only, not host-wide quiescence."""
+    stages = _supervised_stages(record)
+    if not stages or "STARTED" in stages.values():
+        return "UNKNOWN"
+    return "OBSERVED_EXIT"
+
+
+def require_supervised_success(record):
+    # Legacy B2.3 evidence predates supervision; existing actual lineage
+    # remains valid. For new supervised runs, partial receipts are not success.
+    if "supervised_stages" in record:
+        stages = _supervised_stages(record)
+        if set(stages) != set(AUTOMATIC_STAGES) or any(
+            value != "EXITED_SUCCESS" for value in stages.values()
+        ):
+            raise RuntimeError("Automatic stage exits are incomplete")

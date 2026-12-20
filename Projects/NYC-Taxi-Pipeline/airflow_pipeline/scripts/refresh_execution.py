@@ -24,6 +24,7 @@ from scripts.run_evidence import (
     load_run_evidence,
     load_durable_run_evidence,
     record_refresh_lineage,
+    require_supervised_success,
 )
 
 DAG_ID = "nyc_taxi_medallion_delta"
@@ -69,8 +70,11 @@ def automatic_receipt(state, pending):
         receipt is not None
         and pending is not None
         and receipt.candidate_id == pending.candidate_id
-        and pending.execution == ExecutionBinding(DAG_ID, receipt.run_id)
     ):
+        if pending.execution != ExecutionBinding(DAG_ID, receipt.run_id):
+            raise RefreshStateError(
+                "Automatic authorization binds a different execution"
+            )
         return receipt
     return None
 
@@ -204,13 +208,36 @@ def load_successful_lineage(pending, *, directory=DEFAULT_RUN_EVIDENCE_DIR):
     record = load_durable_run_evidence(
         binding.run_id, dag_id=binding.dag_id, directory=directory
     )
-    _check_run(record, pending)
     if (
         record.get("status") != "SUCCEEDED"
         or not record.get("finished_at")
         or record.get("failure_stage") is not None
     ):
         raise RefreshStateError("Refresh run is not successfully finalized")
+    return validate_recorded_lineage(pending, record)
+
+
+def validate_execution_record(pending, record):
+    """Match the exact V2 run and reserved execution contract."""
+    if pending.execution is None or not pending.raw_ready:
+        raise RefreshStateError("Missing execution reservation")
+    binding = pending.execution
+    if (
+        record.get("schema_version") != 2
+        or record.get("dag_id") != binding.dag_id
+        or record.get("run_id") != binding.run_id
+    ):
+        raise RefreshStateError("Run evidence identity mismatch")
+    _check_run(record, pending)
+
+
+def validate_recorded_lineage(pending, record):
+    """Validate actual recorded lineage without requiring a terminal status."""
+    if pending.execution is None or not pending.raw_ready:
+        raise RefreshStateError("Missing execution reservation")
+    binding = pending.execution
+    validate_execution_record(pending, record)
+    require_supervised_success(record)
     lineage = record.get("refresh_lineage")
     if (
         type(lineage) is not dict
@@ -273,8 +300,6 @@ def reserve_failed_run_retry(
     writing task or subprocess remains active, and return old_execution.
     An Airflow FAILED record alone does not establish process quiescence.
     """
-    from scripts.reconciliation_airflow import inspect_reconciliation
-
     if (
         not isinstance(old_execution, ExecutionBinding)
         or old_execution.dag_id != DAG_ID
@@ -294,10 +319,19 @@ def reserve_failed_run_retry(
         or snapshot.effective_owner != ExecutionOwner.refresh(pending.candidate_id)
     ):
         raise RefreshStateConflict("Retry is no longer eligible")
+    receipt = snapshot.automatic_authorization
+    if receipt is not None and receipt.candidate_id == pending.candidate_id:
+        # A fresh manual binding would silently bypass the automatic policy.
+        # B2.2 authorizes only one run per candidate, not an additional attempt.
+        raise RefreshStateError(
+            "Automatic retry requires a separately approved recovery policy"
+        )
     if verify_quiescence is None:
         raise RefreshStateError(
             "Previous execution quiescence verification is required"
         )
+
+    from scripts.reconciliation_airflow import inspect_reconciliation
 
     def verify():
         report = inspect_reconciliation(

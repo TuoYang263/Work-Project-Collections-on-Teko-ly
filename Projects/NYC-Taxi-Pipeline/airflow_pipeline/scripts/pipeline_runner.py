@@ -123,11 +123,40 @@ def submit_stage(
                 automatic_authorization.run_id,
             ]
         )
-        _run_before_deadline(command, automatic_authorization.expires_at)
+        from scripts.refresh_execution import DAG_ID
+        from scripts.run_evidence import start_supervised_stage, record_supervised_exit
+
+        run_id = automatic_authorization.run_id
+        start_supervised_stage(run_id, DAG_ID, stage)
+        _run_before_deadline(
+            command,
+            automatic_authorization.expires_at,
+            on_quiescent=lambda succeeded: record_supervised_exit(
+                run_id, DAG_ID, stage, succeeded=succeeded
+            ),
+        )
 
 
-def _run_before_deadline(command, expires_at):
-    """Bound a local Spark process group; retain ownership on any ambiguity."""
+def _wait_group_exit(pgid, *, timeout=10):
+    """Observe absence in the current process namespace after the leader is reaped.
+
+    This is not a host-wide check, nor proof that external systems stopped.
+    If the group remains (including zombies or permission ambiguity), do not
+    record an exit or proceed to the next stage.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Automatic ETL process group not quiescent")
+        time.sleep(0.1)
+
+
+def _run_before_deadline(command, expires_at, *, on_quiescent=None):
+    """Bound a local Spark process group; retain ownership on ambiguity."""
     if time.time() >= expires_at:
         raise TimeoutError("Automatic ETL deadline expired before subprocess")
     process = subprocess.Popen(command, cwd=str(PROJECT_ROOT), start_new_session=True)
@@ -136,17 +165,22 @@ def _run_before_deadline(command, expires_at):
         if remaining <= 0:
             raise TimeoutError("Automatic ETL deadline expired during subprocess start")
         code = process.wait(timeout=remaining)
-        if code:
-            raise subprocess.CalledProcessError(code, command)
     except BaseException:
-        # Kill the Python/Spark JVM process group on timeout/cancellation/error.
-        # Hard host loss or an escaped process still needs quiescence recovery.
+        # Reap the supervised group, not arbitrary process IDs from disk.
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        process.wait()
+        process.wait(timeout=10)
+        _wait_group_exit(process.pid)
+        if on_quiescent is not None:
+            on_quiescent(False)
         raise
+    _wait_group_exit(process.pid)
+    if on_quiescent is not None:
+        on_quiescent(code == 0)
+    if code:
+        raise subprocess.CalledProcessError(code, command)
 
 
 def execute_stage(

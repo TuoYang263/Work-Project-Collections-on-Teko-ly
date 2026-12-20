@@ -118,3 +118,40 @@ B2.4+ still needs controlled resource lifecycle, certified delivery/commit,
 failure reconciliation, and actual renewable credentials and runtime
 acceptance. The receipt is not a monetary hard cap. No live cloud
 invocation is required by the B2.3 unit/regression suite.
+
+## B2.4 — terminal evidence recovery and local process supervision
+
+For an already admitted, exactly bound child, the scheduler may reconcile a
+lost success or failure callback after authorization expiry/revocation. It
+does not authorize new compute. Under the existing run evidence write lock,
+the adapter rereads Airflow metadata, verifies exact DAG/run/conf, checks
+the execution contract, and only repairs a matching RUNNING V2 record.
+Success additionally requires the original durable Gold lineage and, for
+supervised stages, all four successful exit receipts. Failure needs actual
+failed task IDs; missing evidence or conflicting terminal states are never
+fabricated or overwritten. A delayed matching callback is idempotent.
+Ownership and the committed watermark are unchanged by this operation.
+
+Before each automatic local Spark stage, the parent persists a launch intent
+in the existing V2 run evidence. Duplicate deliveries (even try number 1)
+and unresolved predecessors cannot start a second subprocess. The supervised
+parent reaps the child, then checks the local process group is absent before
+recording an exit. A process group still present after the bounded observation,
+permission errors, or supervisor death leave an unresolved STARTED receipt.
+A failed run is always reported as failed and retains ownership.
+
+**Operational boundary:** OBSERVED_EXIT describes only observed supervised
+process groups in the current Linux worker namespace; it is not proof of
+host-wide quiescence, termination of escaped/remote processes, or AWS
+resource cleanup. UNKNOWN is not permission to retry. Do not clear tasks,
+edit metadata or delete evidence to restart a run. Under the current
+one-run-per-candidate policy, automatic failure cannot be rebound as an
+ordinary manual run or receive a fresh automatic grant. The existing
+explicit retry reservation for legacy/manual refreshes still requires an
+independent trusted quiescence verifier. Recovery that would start another
+automatic paid attempt requires a separately approved policy and actual
+worker/resource reconciliation; no new retry allowance is installed here.
+
+Apply this code while no automatic ETL is active; existing B2.3 terminal
+lineage remains readable without stage receipts. No policy, volume, IAM,
+Terraform, or serving deployment change is required for offline tests.

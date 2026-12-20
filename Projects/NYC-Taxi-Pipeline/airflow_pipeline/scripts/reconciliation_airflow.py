@@ -4,6 +4,7 @@
 Add `--apply` only after reviewing the dry-run report. Legacy V1 repairs
 additionally require `--allow-legacy` because V1 did not store dag_id.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -28,9 +29,14 @@ def inspect_reconciliation(
     run_id: str,
     *,
     directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
+    expected_conf=None,
 ) -> dict[str, Any]:
-    if (not isinstance(dag_id, str) or not dag_id.strip()
-            or not isinstance(run_id, str) or not run_id.strip()):
+    if (
+        not isinstance(dag_id, str)
+        or not dag_id.strip()
+        or not isinstance(run_id, str)
+        or not run_id.strip()
+    ):
         raise ValueError("dag_id and run_id are required")
 
     with create_session() as session:
@@ -42,6 +48,11 @@ def inspect_reconciliation(
         if dag_run is None:
             raise LookupError(f"Airflow DAG Run not found: {dag_id}/{run_id}")
         dag_state = dag_run.state
+        conf_matches = (
+            getattr(dag_run, "conf", None) == expected_conf
+            if expected_conf is not None
+            else None
+        )
         failed_task_rows = (
             session.query(TaskInstance.task_id)
             .filter(
@@ -68,9 +79,7 @@ def inspect_reconciliation(
         if evidence_format == "v1":
             # The V1 record contains no DAG identity; fail closed when ambiguous.
             matching_dags = (
-                session.query(DagRun.dag_id)
-                .filter(DagRun.run_id == run_id)
-                .all()
+                session.query(DagRun.dag_id).filter(DagRun.run_id == run_id).all()
             )
             if len(matching_dags) != 1:
                 raise RuntimeError(f"Ambiguous legacy run_id across DAGs: {run_id}")
@@ -81,6 +90,7 @@ def inspect_reconciliation(
         "dag_id": dag_id,
         "run_id": run_id,
         "dag_state": dag_state,
+        "conf_matches": conf_matches,
         "evidence_format": evidence_format,
         "evidence_status": evidence_status,
         "failed_task_ids": failed_task_ids,
@@ -95,6 +105,9 @@ def apply_reconciliation(
     *,
     directory: Path = DEFAULT_RUN_EVIDENCE_DIR,
     allow_legacy: bool = False,
+    validate_success=None,
+    validate_failure=None,
+    expected_conf=None,
 ) -> dict[str, Any]:
     """Read metadata and conditionally finalize evidence under the shared file lock.
 
@@ -103,8 +116,38 @@ def apply_reconciliation(
     Does not lock out external Airflow UI clears or direct DB modification.
     """
     with evidence_write_lock(run_id, directory=directory):
-        report = inspect_reconciliation(dag_id, run_id, directory=directory)
+        report = inspect_reconciliation(
+            dag_id, run_id, directory=directory, expected_conf=expected_conf
+        )
         decision = report["decision"]
+        guarded = validate_success is not None or validate_failure is not None
+        if guarded:
+            if (validate_success is not None) == (validate_failure is not None):
+                raise ValueError("Specify exactly one guarded terminal outcome")
+            expected_state = "success" if validate_success is not None else "failed"
+            if (
+                report["dag_id"] != dag_id
+                or report["run_id"] != run_id
+                or report["dag_state"] != expected_state
+                or report["evidence_format"] != "v2"
+                or report["conf_matches"] is not True
+                or decision
+                not in {
+                    "ALREADY_CONSISTENT",
+                    "FINALIZE_"
+                    + ("SUCCESS" if expected_state == "success" else "FAILURE"),
+                }
+                or (expected_state == "success" and report["failed_task_ids"])
+                or (expected_state == "failed" and not report["failed_task_ids"])
+            ):
+                raise RuntimeError(
+                    "Guarded terminal repair requires consistent V2 evidence and DAG identity"
+                )
+            record = load_run_evidence(run_id, dag_id=dag_id, directory=directory)
+            if validate_success is not None:
+                validate_success(record)
+            else:
+                validate_failure(record, report["failed_task_ids"])
         if decision not in {"FINALIZE_SUCCESS", "FINALIZE_FAILURE"}:
             return report  # WAIT, consistent, or missing: no writes
 
@@ -132,8 +175,12 @@ def apply_reconciliation(
             finished_at=None,
             dag_id=dag_identity,
         )
-        return {**report, "applied": True, "status": result["status"],
-                "failure_stage": result["failure_stage"]}
+        return {
+            **report,
+            "applied": True,
+            "status": result["status"],
+            "failure_stage": result["failure_stage"],
+        }
 
 
 def main() -> None:
@@ -141,7 +188,9 @@ def main() -> None:
     parser.add_argument("--dag-id", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--apply", action="store_true", help="Perform a guarded repair")
-    parser.add_argument("--allow-legacy", action="store_true", help="Explicitly permit V1 repair")
+    parser.add_argument(
+        "--allow-legacy", action="store_true", help="Explicitly permit V1 repair"
+    )
     args = parser.parse_args()
     if args.allow_legacy and not args.apply:
         parser.error("--allow-legacy only makes sense with --apply")

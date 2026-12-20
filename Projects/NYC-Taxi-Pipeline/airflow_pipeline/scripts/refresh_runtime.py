@@ -16,11 +16,18 @@ from scripts.refresh_execution import (
     bound_pending,
     load_successful_lineage,
     read_reserved_pending,
+    validate_recorded_lineage,
+    validate_execution_record,
 )
 from scripts.refresh_state import ExecutionBinding, ExecutionOwner, RefreshStateError
 from scripts.refresh_state_store import RefreshStateConflict
 from scripts.refresh_trigger_operator import verify_remote_pins
-from scripts.run_evidence import DEFAULT_RUN_EVIDENCE_DIR, load_run_evidence
+from scripts.run_evidence import (
+    DEFAULT_RUN_EVIDENCE_DIR,
+    load_run_evidence,
+    load_durable_run_evidence,
+    supervised_stage_status,
+)
 
 
 def _record(run, candidate_id, run_id):
@@ -256,8 +263,9 @@ def monitor_child(
     lookup=lookup_child,
     directory=DEFAULT_RUN_EVIDENCE_DIR,
     inspect=None,
+    reconcile=None,
 ):
-    """One read-only poke. The Airflow reschedule sensor releases its slot."""
+    """One observation or guarded evidence repair. The Airflow reschedule sensor releases its slot."""
     if result["action"] == "SKIP":
         return True
     if result["action"] != "MONITOR":
@@ -277,32 +285,105 @@ def monitor_child(
     if run is None:
         raise RefreshStateError("Reserved child disappeared; reconcile before retry")
     _record(run, candidate_id, run_id)
-    if run.state == "failed":
-        raise RefreshStateError("Automatic ETL failed; ownership and evidence retained")
-    if run.state == "success":
+    if run.state in {"success", "failed"}:
         if inspect is None:
             from scripts.reconciliation_airflow import inspect_reconciliation
 
             inspect = inspect_reconciliation
-        report = inspect(DAG_ID, run_id, directory=directory)
+        report = inspect(
+            DAG_ID, run_id, directory=directory, expected_conf={CONF_KEY: candidate_id}
+        )
+        success = run.state == "success"
+        finalizing = "FINALIZE_SUCCESS" if success else "FINALIZE_FAILURE"
         if (
             report["dag_id"] != DAG_ID
             or report["run_id"] != run_id
-            or report["dag_state"] != "success"
-            or report["failed_task_ids"]
+            or report["dag_state"] != run.state
+            or report.get("conf_matches") is not True
             or report["evidence_format"] != "v2"
+            or (success and report["failed_task_ids"])
+            or (not success and not report["failed_task_ids"])
+            or report["decision"] not in {"ALREADY_CONSISTENT", finalizing}
         ):
             raise RefreshStateError(
-                "ETL success lacks consistent authoritative evidence"
+                "ETL terminal state lacks consistent authoritative evidence"
             )
-        if report["decision"] == "ALREADY_CONSISTENT":
-            load_successful_lineage(pending, directory=directory)
+
+        def validate_success(record):
             if store.load() != state:
-                raise RefreshStateConflict("Reservation changed during monitoring")
+                raise RefreshStateConflict("Reservation changed before evidence repair")
+            if record["status"] == "RUNNING":
+                if (
+                    record.get("finished_at") is not None
+                    or record.get("failure_stage") is not None
+                ):
+                    raise RefreshStateError("Inconsistent running evidence")
+            elif (
+                record["status"] != "SUCCEEDED"
+                or not record.get("finished_at")
+                or record.get("failure_stage") is not None
+            ):
+                raise RefreshStateError("Inconsistent success evidence")
+            validate_recorded_lineage(pending, record)
+
+        def validate_failure(record, failed_tasks):
+            if store.load() != state:
+                raise RefreshStateConflict("Reservation changed before evidence repair")
+            validate_execution_record(pending, record)
+            if record["status"] == "RUNNING":
+                if (
+                    record.get("finished_at") is not None
+                    or record.get("failure_stage") is not None
+                ):
+                    raise RefreshStateError("Inconsistent running evidence")
+            elif (
+                record["status"] != "FAILED"
+                or not record.get("finished_at")
+                or record.get("failure_stage") not in failed_tasks
+            ):
+                raise RefreshStateError("Inconsistent failure evidence")
+
+        if report["decision"] == finalizing:
+            if reconcile is None:
+                from scripts.reconciliation_airflow import apply_reconciliation
+
+                reconcile = apply_reconciliation
+            validation = (
+                {"validate_success": validate_success}
+                if success
+                else {"validate_failure": validate_failure}
+            )
+            reconcile(
+                DAG_ID,
+                run_id,
+                directory=directory,
+                expected_conf={CONF_KEY: candidate_id},
+                **validation,
+            )
+        # Read the durable result, not a repair response or an XCom.
+        if success:
+            load_successful_lineage(pending, directory=directory)
+        else:
+            record = load_durable_run_evidence(
+                run_id, dag_id=DAG_ID, directory=directory
+            )
+            validate_failure(record, report["failed_task_ids"])
+            if record["status"] != "FAILED":
+                raise RefreshStateError("Failure evidence is not durably finalized")
+        # A metadata change between inspection and repair must never advance.
+        latest = lookup(run_id)
+        if latest is None or _record(latest, candidate_id, run_id).state != run.state:
+            raise RefreshStateError(
+                "Child state changed during evidence reconciliation"
+            )
+        if store.load() != state:
+            raise RefreshStateConflict("Reservation changed during monitoring")
+        if success:
             return True
-        if report["decision"] != "FINALIZE_SUCCESS":
-            raise RefreshStateError("ETL evidence needs explicit reconciliation")
-        # Callback may still be writing. Never manufacture success evidence.
+        raise RefreshStateError(
+            "Automatic ETL failed; ownership and evidence retained; "
+            f"supervised process groups: {supervised_stage_status(record)}"
+        )
     if not receipt.admitted_at <= time.time() < receipt.expires_at:
         raise RefreshStateError(
             "ETL observation deadline expired; reconcile existing run"
