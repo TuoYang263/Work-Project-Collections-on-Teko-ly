@@ -91,6 +91,41 @@ class TestSSHTransport(unittest.TestCase):
             payload = b"".join(table.encode() for table in TABLES)
         return io.BytesIO(json_bytes(request) + payload)
 
+    def test_runtime_environment_config(self):
+        env = {
+            "NYC_V2_DELIVERY_" + name.upper(): str(getattr(self.client, name))
+            for name in (
+                "host",
+                "user",
+                "known_hosts",
+                "identity_file",
+                "remote_project",
+                "remote_python",
+                "cache_root",
+                "max_bytes",
+            )
+        }
+        client = transport.SSHTransport.from_environment(env)
+        self.assertEqual(client, self.client)
+        self.assertEqual(client.command(), self.client.command())
+        for name in env:
+            with self.subTest(missing=name):
+                with self.assertRaises(RefreshStateError):
+                    transport.SSHTransport.from_environment(
+                        {k: v for k, v in env.items() if k != name}
+                    )
+        for field, value in (
+            ("PORT", "65536"),
+            ("PORT", "0"),
+            ("TIMEOUT", "-1"),
+            ("MAX_BYTES", "nan"),
+        ):
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(RefreshStateError):
+                    transport.SSHTransport.from_environment(
+                        {**env, "NYC_V2_DELIVERY_" + field: value}
+                    )
+
     def test_strict_host_key_and_literal_remote_command(self):
         command = self.client.command()
         for option in (

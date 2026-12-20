@@ -8,6 +8,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -225,6 +226,46 @@ class SSHTransport:
     max_bytes: int
     port: int = 22
     timeout: int = 900
+
+    @classmethod
+    def from_environment(cls, environment=None):
+        """Read operator-provided runtime configuration, never at DAG import."""
+        env = os.environ if environment is None else environment
+        prefix = "NYC_V2_DELIVERY_"
+
+        def required(name):
+            value = env.get(prefix + name, "")
+            _require(
+                isinstance(value, str) and bool(value) and value == value.strip(),
+                f"Missing or invalid {prefix}{name}",
+            )
+            return value
+
+        def positive_integer(name, default=None):
+            value = env.get(prefix + name, default)
+            _require(
+                isinstance(value, str) and re.fullmatch(r"[0-9]+", value) is not None,
+                f"Missing or invalid {prefix}{name}",
+            )
+            number = int(value)
+            _require(number > 0, f"Invalid {prefix}{name}")
+            return number
+
+        port = positive_integer("PORT", "22")
+        _require(port <= 65535, f"Invalid {prefix}PORT")
+
+        return cls(
+            host=required("HOST"),
+            user=required("USER"),
+            known_hosts=Path(required("KNOWN_HOSTS")),
+            identity_file=Path(required("IDENTITY_FILE")),
+            remote_project=required("REMOTE_PROJECT"),
+            remote_python=required("REMOTE_PYTHON"),
+            cache_root=required("CACHE_ROOT"),
+            max_bytes=positive_integer("MAX_BYTES"),
+            port=port,
+            timeout=positive_integer("TIMEOUT", "900"),
+        )
 
     def command(self):
         # This deployment uses IPv4 or a DNS hostname, not arbitrary SSH aliases.
