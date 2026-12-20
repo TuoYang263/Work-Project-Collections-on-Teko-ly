@@ -1,4 +1,5 @@
 """Historical mobility playback data validation."""
+
 import math
 from time import monotonic
 
@@ -11,9 +12,11 @@ from typing import Mapping, Sequence
 
 from serving_client import ServingClient, ServingError
 
-
 DEFAULT_INTERVAL_DAYS = 7
-DEFAULT_MAX_FRAMES = 13
+# Independent request budget, not the length of the certified window.
+# Allow the longest three-calendar-month window at weekly granularity.
+# Raising this requires performance acceptance, not a calendar change.
+RESOURCE_FRAME_LIMIT = 14
 
 
 class PlaybackDataError(ValueError):
@@ -37,10 +40,7 @@ class PlaybackInterval:
 
     @property
     def label(self) -> str:
-        return (
-            f"{self.start.isoformat()} - "
-            f"{self.end_inclusive.isoformat()}"
-        )
+        return f"{self.start.isoformat()} - " f"{self.end_inclusive.isoformat()}"
 
 
 @dataclass(frozen=True)
@@ -65,8 +65,7 @@ class PlaybackFrame:
     @property
     def trips_per_day(self) -> dict[int, float]:
         return {
-            zone.zone_id: zone.trip_count / self.interval.days
-            for zone in self.zones
+            zone.zone_id: zone.trip_count / self.interval.days for zone in self.zones
         }
 
 
@@ -75,7 +74,7 @@ def build_playback_intervals(
     end_exclusive: date,
     *,
     interval_days: int = DEFAULT_INTERVAL_DAYS,
-    max_frames: int = DEFAULT_MAX_FRAMES,
+    max_frames: int = RESOURCE_FRAME_LIMIT,
 ) -> tuple[PlaybackInterval, ...]:
     """Split a selected window into bounded intervals."""
 
@@ -83,20 +82,14 @@ def build_playback_intervals(
         raise PlaybackDataError("Invalid playback window.")
 
     if type(interval_days) is not int or interval_days <= 0:
-        raise PlaybackDataError(
-            "Interval days must be a positive integer."
-        )
+        raise PlaybackDataError("Interval days must be a positive integer.")
 
     if type(max_frames) is not int or max_frames <= 0:
-        raise PlaybackDataError(
-            "Maximum frames must be a positive integer."
-        )
+        raise PlaybackDataError("Maximum frames must be a positive integer.")
 
     total_days = (end_exclusive - start).days
 
-    frame_count = (
-        total_days + interval_days - 1
-    ) // interval_days
+    frame_count = (total_days + interval_days - 1) // interval_days
 
     if frame_count > max_frames:
         raise PlaybackDataError(
@@ -110,9 +103,7 @@ def build_playback_intervals(
     while cursor < end_exclusive:
         remaining_days = (end_exclusive - cursor).days
 
-        next_boundary = cursor + timedelta(
-            days=min(interval_days, remaining_days)
-        )
+        next_boundary = cursor + timedelta(days=min(interval_days, remaining_days))
 
         intervals.append(
             PlaybackInterval(
@@ -149,8 +140,7 @@ def validate_zone_response(
 
     if (
         data.get("start") != interval.start.isoformat()
-        or data.get("end_exclusive")
-        != interval.end_exclusive.isoformat()
+        or data.get("end_exclusive") != interval.end_exclusive.isoformat()
     ):
         raise PlaybackDataError("Inconsistent query window.")
 
@@ -176,14 +166,10 @@ def validate_zone_response(
             raise PlaybackDataError("Invalid zone ID.")
 
         if zone_id in seen:
-            raise PlaybackDataError(
-                f"Duplicate zone ID: {zone_id}."
-            )
+            raise PlaybackDataError(f"Duplicate zone ID: {zone_id}.")
 
         if type(trip_count) is not int or trip_count < 0:
-            raise PlaybackDataError(
-                f"Invalid trip count for zone {zone_id}."
-            )
+            raise PlaybackDataError(f"Invalid trip count for zone {zone_id}.")
 
         seen.add(zone_id)
 
@@ -220,12 +206,9 @@ def reconcile_playback_frames(
         if (
             interval.start != cursor
             or interval.days <= 0
-            or interval.end_exclusive
-            > expected_interval.end_exclusive
+            or interval.end_exclusive > expected_interval.end_exclusive
         ):
-            raise PlaybackDataError(
-                "Playback intervals are not contiguous."
-            )
+            raise PlaybackDataError("Playback intervals are not contiguous.")
 
         for zone in frame.zones:
             actual_counts[zone.zone_id] += zone.trip_count
@@ -233,24 +216,16 @@ def reconcile_playback_frames(
         cursor = interval.end_exclusive
 
     if cursor != expected_interval.end_exclusive:
-        raise PlaybackDataError(
-            "Playback does not cover the full window."
-        )
+        raise PlaybackDataError("Playback does not cover the full window.")
 
-    expected_counts = {
-        zone.zone_id: zone.trip_count
-        for zone in full_window.zones
-    }
+    expected_counts = {zone.zone_id: zone.trip_count for zone in full_window.zones}
 
-    all_zone_ids = (
-        set(actual_counts) | set(expected_counts)
-    )
+    all_zone_ids = set(actual_counts) | set(expected_counts)
 
     mismatched_ids = sorted(
         zone_id
         for zone_id in all_zone_ids
-        if actual_counts.get(zone_id, 0)
-        != expected_counts.get(zone_id, 0)
+        if actual_counts.get(zone_id, 0) != expected_counts.get(zone_id, 0)
     )
 
     if mismatched_ids:
@@ -258,7 +233,6 @@ def reconcile_playback_frames(
             "Playback reconciliation failed for zones: "
             + ", ".join(map(str, mismatched_ids))
         )
-
 
 
 DEFAULT_PREPARATION_TIMEOUT = 30.0
@@ -282,28 +256,17 @@ class PlaybackDataset:
     @property
     def zone_ids(self) -> tuple[int, ...]:
         return tuple(
-            sorted({
-                zone.zone_id
-                for frame in self.frames
-                for zone in frame.zones
-            })
+            sorted({zone.zone_id for frame in self.frames for zone in frame.zones})
         )
 
     @property
     def total_trips(self) -> int:
-        return sum(
-            frame.total_trips
-            for frame in self.frames
-        )
+        return sum(frame.total_trips for frame in self.frames)
 
     @property
     def max_trips_per_day(self) -> float:
         return max(
-            (
-                value
-                for frame in self.frames
-                for value in frame.trips_per_day.values()
-            ),
+            (value for frame in self.frames for value in frame.trips_per_day.values()),
             default=0.0,
         )
 
@@ -316,12 +279,8 @@ def prepare_playback(
     end_exclusive: date,
     zone_type: str,
     *,
-    preparation_timeout: float = (
-        DEFAULT_PREPARATION_TIMEOUT
-    ),
-    request_timeout: float = (
-        DEFAULT_REQUEST_TIMEOUT
-    ),
+    preparation_timeout: float = (DEFAULT_PREPARATION_TIMEOUT),
+    request_timeout: float = (DEFAULT_REQUEST_TIMEOUT),
     cancel_event: Event | None = None,
 ) -> PlaybackDataset:
     """Retrieve and reconcile historical playback frames.
@@ -334,44 +293,27 @@ def prepare_playback(
         ("Preparation timeout", preparation_timeout),
         ("Request timeout", request_timeout),
     ):
-        if (
-            type(value) not in (int, float)
-            or not math.isfinite(value)
-            or value <= 0
-        ):
-            raise PlaybackDataError(
-                f"{name} must be finite and positive."
-            )
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise PlaybackDataError(f"{name} must be finite and positive.")
 
     deadline = monotonic() + preparation_timeout
 
     def remaining_time() -> float:
-        if (
-            cancel_event is not None
-            and cancel_event.is_set()
-        ):
-            raise PlaybackTimeoutError(
-                "Playback preparation was cancelled."
-            )
+        if cancel_event is not None and cancel_event.is_set():
+            raise PlaybackTimeoutError("Playback preparation was cancelled.")
 
         remaining = deadline - monotonic()
 
         if remaining <= 0:
-            raise PlaybackTimeoutError(
-                "Playback preparation timed out."
-            )
+            raise PlaybackTimeoutError("Playback preparation timed out.")
 
         return remaining
 
     identity = client.release_identity(overview)
 
-    if (
-        client.release_identity(full_zone_response)
-        != identity
-    ):
+    if client.release_identity(full_zone_response) != identity:
         raise ServingError(
-            "Inconsistent release identity. "
-            "Refresh the dashboard.",
+            "Inconsistent release identity. " "Refresh the dashboard.",
             status_code=409,
         )
 
@@ -389,31 +331,29 @@ def prepare_playback(
     try:
         logical_window = overview["logical_window"]
 
-        release_start = date.fromisoformat(
-            logical_window["start"]
-        )
+        release_start = date.fromisoformat(logical_window["start"])
 
-        release_end = date.fromisoformat(
-            logical_window["end_exclusive"]
-        )
+        release_end = date.fromisoformat(logical_window["end_exclusive"])
 
     except (KeyError, TypeError, ValueError) as error:
-        raise PlaybackDataError(
-            "Invalid release window."
-        ) from error
+        raise PlaybackDataError("Invalid release window.") from error
 
     if (
-        start < release_start
+        release_end <= release_start
+        or start < release_start
         or end_exclusive > release_end
     ):
-        raise PlaybackDataError(
-            "Playback window is outside "
-            "the certified release."
-        )
+        raise PlaybackDataError("Playback window is outside " "the certified release.")
+
+    certified_days = (release_end - release_start).days
+    certified_frames = (
+        certified_days + DEFAULT_INTERVAL_DAYS - 1
+    ) // DEFAULT_INTERVAL_DAYS
 
     intervals = build_playback_intervals(
         start,
         end_exclusive,
+        max_frames=min(certified_frames, RESOURCE_FRAME_LIMIT),
     )
 
     frames = []
@@ -430,9 +370,7 @@ def prepare_playback(
             overview,
             timeout=timeout,
             start=interval.start.isoformat(),
-            end_exclusive=(
-                interval.end_exclusive.isoformat()
-            ),
+            end_exclusive=(interval.end_exclusive.isoformat()),
             zone_type=zone_type,
         )
 

@@ -1,6 +1,6 @@
 """Tests for historical playback data validation."""
 
-from datetime import date
+from datetime import date, timedelta
 import unittest
 
 from playback_data import (
@@ -10,7 +10,6 @@ from playback_data import (
     reconcile_playback_frames,
     validate_zone_response,
 )
-
 
 START = date(2023, 1, 1)
 END = date(2023, 1, 11)
@@ -24,9 +23,7 @@ def make_response(
     return {
         "data": {
             "start": interval.start.isoformat(),
-            "end_exclusive": (
-                interval.end_exclusive.isoformat()
-            ),
+            "end_exclusive": (interval.end_exclusive.isoformat()),
             "zone_type": zone_type,
             "rows": rows,
         }
@@ -69,18 +66,32 @@ class TestPlaybackIntervals(unittest.TestCase):
             date(2023, 4, 1),
         )
 
-        for previous, current in zip(
-            intervals, intervals[1:]
-        ):
+        for previous, current in zip(intervals, intervals[1:]):
             self.assertEqual(
                 previous.end_exclusive,
                 current.start,
             )
 
+    def test_calendar_month_boundaries(self):
+        for days, frames, final_days in (
+            (89, 13, 5),
+            (90, 13, 6),
+            (91, 13, 7),
+            (92, 14, 1),
+        ):
+            with self.subTest(days=days):
+                end = START + timedelta(days=days)
+                intervals = build_playback_intervals(START, end)
+                self.assertEqual(len(intervals), frames)
+                self.assertEqual(sum(i.days for i in intervals), days)
+                self.assertEqual(intervals[-1].days, final_days)
+                self.assertEqual(intervals[0].start, START)
+                self.assertEqual(intervals[-1].end_exclusive, end)
+                for previous, current in zip(intervals, intervals[1:]):
+                    self.assertEqual(previous.end_exclusive, current.start)
+
     def test_partial_interval(self):
-        intervals = build_playback_intervals(
-            START, END
-        )
+        intervals = build_playback_intervals(START, END)
 
         self.assertEqual(
             [interval.days for interval in intervals],
@@ -130,9 +141,7 @@ class TestPlaybackIntervals(unittest.TestCase):
         ):
             with self.subTest(kwargs=kwargs):
                 with self.assertRaises(PlaybackDataError):
-                    build_playback_intervals(
-                        START, END, **kwargs
-                    )
+                    build_playback_intervals(START, END, **kwargs)
 
     def test_default_frame_limit(self):
         with self.assertRaises(PlaybackDataError):
@@ -182,28 +191,18 @@ class TestZoneResponse(unittest.TestCase):
         self.assertEqual(frame.trips_per_day, {})
 
     def test_inconsistent_window(self):
-        response = make_response(
-            self.interval, []
-        )
+        response = make_response(self.interval, [])
 
-        response["data"]["end_exclusive"] = (
-            "2023-01-12"
-        )
+        response["data"]["end_exclusive"] = "2023-01-12"
 
         with self.assertRaises(PlaybackDataError):
-            validate_zone_response(
-                response, self.interval, "pickup"
-            )
+            validate_zone_response(response, self.interval, "pickup")
 
     def test_inconsistent_direction(self):
-        response = make_response(
-            self.interval, [], "dropoff"
-        )
+        response = make_response(self.interval, [], "dropoff")
 
         with self.assertRaises(PlaybackDataError):
-            validate_zone_response(
-                response, self.interval, "pickup"
-            )
+            validate_zone_response(response, self.interval, "pickup")
 
     def test_duplicate_zone(self):
         with self.assertRaises(PlaybackDataError):
@@ -240,9 +239,7 @@ class TestZoneResponse(unittest.TestCase):
         ):
             with self.subTest(response=response):
                 with self.assertRaises(PlaybackDataError):
-                    validate_zone_response(
-                        response, self.interval, "pickup"
-                    )
+                    validate_zone_response(response, self.interval, "pickup")
 
     def test_missing_zone_distinct_from_zero(self):
         frame = make_frame(
@@ -250,25 +247,17 @@ class TestZoneResponse(unittest.TestCase):
             [zone(132, 0)],
         )
 
-        self.assertEqual(
-            frame.trips_per_day[132], 0.0
-        )
+        self.assertEqual(frame.trips_per_day[132], 0.0)
 
-        self.assertNotIn(
-            219, frame.trips_per_day
-        )
+        self.assertNotIn(219, frame.trips_per_day)
 
 
 class TestPlaybackReconciliation(unittest.TestCase):
 
     def setUp(self):
-        self.intervals = build_playback_intervals(
-            START, END
-        )
+        self.intervals = build_playback_intervals(START, END)
 
-        self.full_interval = PlaybackInterval(
-            START, END
-        )
+        self.full_interval = PlaybackInterval(START, END)
 
         self.frames = (
             make_frame(
@@ -310,9 +299,7 @@ class TestPlaybackReconciliation(unittest.TestCase):
         )
 
         with self.assertRaises(PlaybackDataError):
-            reconcile_playback_frames(
-                self.frames, wrong_window
-            )
+            reconcile_playback_frames(self.frames, wrong_window)
 
     def test_missing_frame(self):
         with self.assertRaises(PlaybackDataError):
@@ -328,15 +315,11 @@ class TestPlaybackReconciliation(unittest.TestCase):
         )
 
         with self.assertRaises(PlaybackDataError):
-            reconcile_playback_frames(
-                frames, self.full_window
-            )
+            reconcile_playback_frames(frames, self.full_window)
 
     def test_no_frames(self):
         with self.assertRaises(PlaybackDataError):
-            reconcile_playback_frames(
-                (), self.full_window
-            )
+            reconcile_playback_frames((), self.full_window)
 
     def test_unmapped_zone_participates(self):
         frames = (
@@ -355,9 +338,7 @@ class TestPlaybackReconciliation(unittest.TestCase):
             [zone(132, 1000), zone(265, 50)],
         )
 
-        reconcile_playback_frames(
-            frames, full_window
-        )
+        reconcile_playback_frames(frames, full_window)
 
         wrong_window = make_frame(
             self.full_interval,
@@ -365,23 +346,14 @@ class TestPlaybackReconciliation(unittest.TestCase):
         )
 
         with self.assertRaises(PlaybackDataError):
-            reconcile_playback_frames(
-                frames, wrong_window
-            )
+            reconcile_playback_frames(frames, wrong_window)
 
     def test_empty_window_reconciliation(self):
-        frames = tuple(
-            make_frame(interval, [])
-            for interval in self.intervals
-        )
+        frames = tuple(make_frame(interval, []) for interval in self.intervals)
 
-        full_window = make_frame(
-            self.full_interval, []
-        )
+        full_window = make_frame(self.full_interval, [])
 
-        reconcile_playback_frames(
-            frames, full_window
-        )
+        reconcile_playback_frames(frames, full_window)
 
 
 if __name__ == "__main__":
