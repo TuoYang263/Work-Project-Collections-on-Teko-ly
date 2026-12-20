@@ -22,20 +22,30 @@ def test_dag_configuration():
     assert dag.max_active_runs == 1
     assert dag.max_active_tasks == 1
     assert dag.is_paused_upon_creation is True
-    assert dag.dagrun_timeout == timedelta(hours=1)
+    assert dag.dagrun_timeout == timedelta(hours=25)
 
 
-def test_dag_contains_only_discovery_task():
+def test_dag_uses_one_scheduler_and_rescheduling_sensor():
+    from scripts.refresh_ownership import WRITE_POOL
+
     dag = discovery_dag.dag
-
-    assert set(dag.task_ids) == {"discover_refresh_candidate"}
-
+    assert set(dag.task_ids) == {
+        "discover_refresh_candidate",
+        "prepare_and_trigger_etl",
+        "monitor_etl",
+    }
     task = dag.get_task("discover_refresh_candidate")
-
-    assert task.retries == 0
+    trigger = dag.get_task("prepare_and_trigger_etl")
+    monitor = dag.get_task("monitor_etl")
+    assert task.retries == trigger.retries == monitor.retries == 0
     assert task.execution_timeout == timedelta(minutes=50)
-    assert not task.downstream_task_ids
-    assert not task.upstream_task_ids
+    assert task.downstream_task_ids == {"prepare_and_trigger_etl"}
+    assert trigger.downstream_task_ids == {"monitor_etl"}
+    assert trigger.pool == WRITE_POOL
+    assert monitor.pool != WRITE_POOL
+    assert monitor.mode == "reschedule"
+    assert monitor.timeout == 86400
+    assert not monitor.downstream_task_ids
 
 
 @pytest.mark.parametrize(

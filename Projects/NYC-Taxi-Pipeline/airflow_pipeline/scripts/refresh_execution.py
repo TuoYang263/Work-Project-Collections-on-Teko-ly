@@ -3,18 +3,27 @@
 The DAG remains manual. Its caller must reserve the exact run in durable state
 before triggering it. No arbitrary month or S3 version overrides are accepted.
 """
+
 from dataclasses import replace
 from pathlib import Path
 import json
 
 from scripts.gold_release_plan import build_gold_release_spec
-from scripts.refresh_state import ExecutionBinding, ExecutionOwner, PendingCandidate, RefreshStateError
+from scripts.refresh_state import (
+    ExecutionBinding,
+    ExecutionOwner,
+    PendingCandidate,
+    RefreshStateError,
+)
 from scripts.refresh_state_store import RefreshStateConflict
 from scripts.rolling_execution_contract import build_rolling_execution_contract
 from scripts.source_discovery import DiscoveryResult
 from scripts.serving_snapshot_integrity import TABLES
 from scripts.run_evidence import (
-    DEFAULT_RUN_EVIDENCE_DIR, load_run_evidence, load_durable_run_evidence, record_refresh_lineage,
+    DEFAULT_RUN_EVIDENCE_DIR,
+    load_run_evidence,
+    load_durable_run_evidence,
+    record_refresh_lineage,
 )
 
 DAG_ID = "nyc_taxi_medallion_delta"
@@ -23,36 +32,69 @@ CONF_KEY = "refresh_candidate_id"
 
 def rolling_contract(pending: PendingCandidate) -> dict:
     candidate = pending.candidate
-    return build_rolling_execution_contract(DiscoveryResult(
-        candidate.logical_months, candidate.boundary_month,
-        tuple(source.metadata for source in candidate.sources),
-    ))
+    return build_rolling_execution_contract(
+        DiscoveryResult(
+            candidate.logical_months,
+            candidate.boundary_month,
+            tuple(source.metadata for source in candidate.sources),
+        )
+    )
 
 
-def bound_pending(store, *, dag_id, run_id, conf) -> PendingCandidate:
-    """Check the durable reservation before any controlled compute."""
+def _reserved_snapshot(store, *, dag_id, run_id, conf):
     if type(conf) is not dict or set(conf) != {CONF_KEY} or dag_id != DAG_ID:
         raise RefreshStateError("Invalid controlled refresh trigger")
     state = store.load()
     pending = state.pending
     if (
-        pending is None or pending.candidate_id != conf[CONF_KEY]
+        pending is None
+        or pending.candidate_id != conf[CONF_KEY]
         or state.effective_owner != ExecutionOwner.refresh(pending.candidate_id)
         or not pending.raw_ready
         or pending.execution != ExecutionBinding(dag_id, run_id)
         or pending.expected_delivery is not None
     ):
         raise RefreshStateError("Refresh execution is not reserved for this exact run")
+    return state, pending
+
+
+def read_reserved_pending(store, *, dag_id, run_id, conf):
+    """Identity only, for read-only observation and recording completed evidence."""
+    return _reserved_snapshot(store, dag_id=dag_id, run_id=run_id, conf=conf)[1]
+
+
+def automatic_receipt(state, pending):
     receipt = state.automatic_authorization
     if (
         receipt is not None
+        and pending is not None
         and receipt.candidate_id == pending.candidate_id
-        and receipt.run_id == run_id
+        and pending.execution == ExecutionBinding(DAG_ID, receipt.run_id)
     ):
-        # B2.2 authorizes raw preparation only. Until the scheduler and every
-        # paid/write task are wired to the live policy gate, even a direct
-        # Airflow trigger must not start this automatic execution.
-        raise RefreshStateError("Automatic compute authorization is not wired")
+        return receipt
+    return None
+
+
+def bound_pending(
+    store, *, dag_id, run_id, conf, automatic_check=None
+) -> PendingCandidate:
+    """Check reservation plus live policy for a new automatic side effect.
+
+    Legacy REST/operator callers do not supply a trusted automatic gate and
+    therefore cannot trigger an automatically reserved execution.
+    """
+    state, pending = _reserved_snapshot(store, dag_id=dag_id, run_id=run_id, conf=conf)
+    receipt = automatic_receipt(state, pending)
+    if receipt is not None:
+        if automatic_check is None:
+            raise RefreshStateError(
+                "Automatic compute authorization is not wired for this entry point"
+            )
+        actual = automatic_check(
+            store, candidate_id=pending.candidate_id, run_id=run_id
+        )
+        if actual != receipt or store.load() != state:
+            raise RefreshStateConflict("Automatic reservation changed during admission")
     return pending
 
 
@@ -67,7 +109,8 @@ def check_inputs(pending, contract, references=None):
 
 def _validate_versions(versions):
     if (
-        type(versions) is not dict or set(versions) != set(TABLES)
+        type(versions) is not dict
+        or set(versions) != set(TABLES)
         or any(type(v) is not int or v < 0 for v in versions.values())
     ):
         raise RefreshStateError("Expected six exact Gold Delta versions")
@@ -75,7 +118,13 @@ def _validate_versions(versions):
 
 def _check_run(record, pending):
     contract = rolling_contract(pending)
-    for field in ("mode", "logical_window", "read_scope", "write_scope", "rerun_semantics"):
+    for field in (
+        "mode",
+        "logical_window",
+        "read_scope",
+        "write_scope",
+        "rerun_semantics",
+    ):
         if record.get(field) != contract[field]:
             raise RefreshStateError("Run evidence differs from rolling contract")
     if record.get("execution_scope") != contract.get("execution_scope"):
@@ -83,7 +132,12 @@ def _check_run(record, pending):
 
 
 def capture_published_lineage(
-    pending, *, execution_contract, bronze_references, release_spec, base_dir,
+    pending,
+    *,
+    execution_contract,
+    bronze_references,
+    release_spec,
+    base_dir,
     directory=DEFAULT_RUN_EVIDENCE_DIR,
 ):
     """Call only after Bronze and publish subprocesses returned successfully.
@@ -109,18 +163,26 @@ def capture_published_lineage(
     manifest = json.loads(path.read_bytes())
     if (
         type(manifest) is not dict
-        or set(manifest) != {"schema_version", "release_id", "logical_window",
-                            "table_paths", "table_versions"}
-        or type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1
+        or set(manifest)
+        != {
+            "schema_version",
+            "release_id",
+            "logical_window",
+            "table_paths",
+            "table_versions",
+        }
+        or type(manifest["schema_version"]) is not int
+        or manifest["schema_version"] != 1
         or manifest["release_id"] != binding.gold_release_id
         or manifest["logical_window"] != execution_contract["logical_window"]
-        or manifest["table_paths"] != {
-            name: str(Path(spec["candidate_root"]) / name) for name in TABLES
-        }
+        or manifest["table_paths"]
+        != {name: str(Path(spec["candidate_root"]) / name) for name in TABLES}
     ):
         raise RefreshStateError("Published Gold manifest differs from bound execution")
     _validate_versions(manifest["table_versions"])
-    record = load_run_evidence(binding.run_id, dag_id=binding.dag_id, directory=directory)
+    record = load_run_evidence(
+        binding.run_id, dag_id=binding.dag_id, directory=directory
+    )
     _check_run(record, pending)
     lineage = {
         "schema_version": 1,
@@ -139,32 +201,52 @@ def load_successful_lineage(pending, *, directory=DEFAULT_RUN_EVIDENCE_DIR):
     if pending.execution is None or not pending.raw_ready:
         raise RefreshStateError("Missing execution reservation")
     binding = pending.execution
-    record = load_durable_run_evidence(binding.run_id, dag_id=binding.dag_id, directory=directory)
+    record = load_durable_run_evidence(
+        binding.run_id, dag_id=binding.dag_id, directory=directory
+    )
     _check_run(record, pending)
-    if record.get("status") != "SUCCEEDED" or not record.get("finished_at") or record.get("failure_stage") is not None:
+    if (
+        record.get("status") != "SUCCEEDED"
+        or not record.get("finished_at")
+        or record.get("failure_stage") is not None
+    ):
         raise RefreshStateError("Refresh run is not successfully finalized")
     lineage = record.get("refresh_lineage")
     if (
-        type(lineage) is not dict or set(lineage) != {
-            "schema_version", "candidate_id", "raw_references", "gold_release_id",
-            "logical_window", "gold_delta_versions",
+        type(lineage) is not dict
+        or set(lineage)
+        != {
+            "schema_version",
+            "candidate_id",
+            "raw_references",
+            "gold_release_id",
+            "logical_window",
+            "gold_delta_versions",
         }
-        or type(lineage["schema_version"]) is not int or lineage["schema_version"] != 1
+        or type(lineage["schema_version"]) is not int
+        or lineage["schema_version"] != 1
         or lineage["candidate_id"] != pending.candidate_id
         or lineage["gold_release_id"] != binding.gold_release_id
         or lineage["logical_window"] != rolling_contract(pending)["logical_window"]
-        or lineage["raw_references"] != [r.as_reader_reference() for r in pending.raw_references]
+        or lineage["raw_references"]
+        != [r.as_reader_reference() for r in pending.raw_references]
     ):
         raise RefreshStateError("Missing or mismatched actual execution lineage")
     _validate_versions(lineage["gold_delta_versions"])
     return lineage
 
 
-def verify_staged_lineage(pending, manifest_bytes, *, directory=DEFAULT_RUN_EVIDENCE_DIR):
+def verify_staged_lineage(
+    pending, manifest_bytes, *, directory=DEFAULT_RUN_EVIDENCE_DIR
+):
     """Link the independently persisted run receipt to the certified R2 manifest."""
     lineage = load_successful_lineage(pending, directory=directory)
     manifest = json.loads(manifest_bytes)
-    if type(manifest) is not dict or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 2:
+    if (
+        type(manifest) is not dict
+        or type(manifest.get("schema_version")) is not int
+        or manifest["schema_version"] != 2
+    ):
         raise RefreshStateError("Expected R2 staged release manifest")
     _validate_versions(manifest.get("gold_delta_versions"))
     for name in ("gold_release_id", "logical_window", "gold_delta_versions"):
@@ -173,8 +255,15 @@ def verify_staged_lineage(pending, manifest_bytes, *, directory=DEFAULT_RUN_EVID
     return lineage
 
 
-def reserve_failed_run_retry(store, *, old_execution, new_run_id, expected_revision,
-                             verify_quiescence=None, directory=DEFAULT_RUN_EVIDENCE_DIR):
+def reserve_failed_run_retry(
+    store,
+    *,
+    old_execution,
+    new_run_id,
+    expected_revision,
+    verify_quiescence=None,
+    directory=DEFAULT_RUN_EVIDENCE_DIR,
+):
     """Explicitly reserve a NEW run after authoritative failure reconciliation.
 
     Never clear/reuse an old controlled DagRun or retry an ambiguous run.
@@ -186,7 +275,10 @@ def reserve_failed_run_retry(store, *, old_execution, new_run_id, expected_revis
     """
     from scripts.reconciliation_airflow import inspect_reconciliation
 
-    if not isinstance(old_execution, ExecutionBinding) or old_execution.dag_id != DAG_ID:
+    if (
+        not isinstance(old_execution, ExecutionBinding)
+        or old_execution.dag_id != DAG_ID
+    ):
         raise RefreshStateError("Expected controlled execution identity")
     new_execution = ExecutionBinding(DAG_ID, new_run_id)
     if new_execution == old_execution:
@@ -195,26 +287,38 @@ def reserve_failed_run_retry(store, *, old_execution, new_run_id, expected_revis
     snapshot = store.load()
     pending = snapshot.pending
     if (
-        snapshot.revision != expected_revision or pending is None
-        or pending.execution != old_execution or pending.expected_delivery is not None
+        snapshot.revision != expected_revision
+        or pending is None
+        or pending.execution != old_execution
+        or pending.expected_delivery is not None
         or snapshot.effective_owner != ExecutionOwner.refresh(pending.candidate_id)
     ):
         raise RefreshStateConflict("Retry is no longer eligible")
     if verify_quiescence is None:
-        raise RefreshStateError("Previous execution quiescence verification is required")
+        raise RefreshStateError(
+            "Previous execution quiescence verification is required"
+        )
 
     def verify():
-        report = inspect_reconciliation(old_execution.dag_id, old_execution.run_id,
-                                        directory=directory)
+        report = inspect_reconciliation(
+            old_execution.dag_id, old_execution.run_id, directory=directory
+        )
         if (
-            report["dag_state"] != "failed" or report["evidence_status"] != "FAILED"
-            or report["evidence_format"] != "v2" or report["decision"] != "ALREADY_CONSISTENT"
+            report["dag_state"] != "failed"
+            or report["evidence_status"] != "FAILED"
+            or report["evidence_format"] != "v2"
+            or report["decision"] != "ALREADY_CONSISTENT"
         ):
             raise RefreshStateError("Previous run failure is not durably reconciled")
-        record = load_durable_run_evidence(old_execution.run_id, dag_id=old_execution.dag_id,
-                                   directory=directory)
+        record = load_durable_run_evidence(
+            old_execution.run_id, dag_id=old_execution.dag_id, directory=directory
+        )
         _check_run(record, pending)
-        if record.get("status") != "FAILED" or not record.get("finished_at") or not record.get("failure_stage"):
+        if (
+            record.get("status") != "FAILED"
+            or not record.get("finished_at")
+            or not record.get("failure_stage")
+        ):
             raise RefreshStateError("Previous run failure evidence is incomplete")
         # Never reuse a previous run with existing evidence.
         try:

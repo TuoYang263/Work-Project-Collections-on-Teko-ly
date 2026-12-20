@@ -4,6 +4,9 @@ import argparse
 import importlib
 import json
 import logging
+import os
+import signal
+import time
 import subprocess
 import sys
 
@@ -60,6 +63,7 @@ def submit_stage(
     execution_contract: Mapping[str, Any],
     raw_references: list[dict] | None = None,
     release_spec: Mapping[str, Any] | None = None,
+    automatic_authorization=None,
 ) -> None:
     """Airflow entry point; Spark runs in a child process."""
 
@@ -108,11 +112,41 @@ def submit_stage(
 
     LOGGER.info("Submitting pipeline stage=%s", stage)
 
-    subprocess.run(
-        command,
-        cwd=str(PROJECT_ROOT),
-        check=True,
-    )
+    if automatic_authorization is None:
+        subprocess.run(command, cwd=str(PROJECT_ROOT), check=True)
+    else:
+        command.extend(
+            [
+                "--automatic-candidate-id",
+                automatic_authorization.candidate_id,
+                "--automatic-run-id",
+                automatic_authorization.run_id,
+            ]
+        )
+        _run_before_deadline(command, automatic_authorization.expires_at)
+
+
+def _run_before_deadline(command, expires_at):
+    """Bound a local Spark process group; retain ownership on any ambiguity."""
+    if time.time() >= expires_at:
+        raise TimeoutError("Automatic ETL deadline expired before subprocess")
+    process = subprocess.Popen(command, cwd=str(PROJECT_ROOT), start_new_session=True)
+    try:
+        remaining = expires_at - time.time()
+        if remaining <= 0:
+            raise TimeoutError("Automatic ETL deadline expired during subprocess start")
+        code = process.wait(timeout=remaining)
+        if code:
+            raise subprocess.CalledProcessError(code, command)
+    except BaseException:
+        # Kill the Python/Spark JVM process group on timeout/cancellation/error.
+        # Hard host loss or an escaped process still needs quiescence recovery.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        raise
 
 
 def execute_stage(
@@ -120,11 +154,74 @@ def execute_stage(
     execution_contract: Mapping[str, Any],
     raw_references: list[dict] | None = None,
     release_spec: Mapping[str, Any] | None = None,
+    automatic_candidate_id=None,
+    automatic_run_id=None,
 ) -> None:
-    """Child process: import compute code only here."""
+    """Child process: revalidate automatic execution before importing compute."""
 
     validate_stage(stage)
     validate_release_spec(stage, release_spec)
+
+    aws = None
+    if automatic_candidate_id is not None or automatic_run_id is not None:
+        from types import SimpleNamespace
+        from scripts.refresh_authorization import (
+            runtime_aws_session,
+            require_runtime_authorization,
+        )
+        from scripts.refresh_execution import (
+            DAG_ID,
+            CONF_KEY,
+            automatic_receipt,
+            check_inputs,
+        )
+        from scripts.refresh_ownership import require_write_owner
+        from scripts.refresh_state_store import RefreshStateStore
+        from scripts.refresh_state import RefreshStateError
+        from scripts.gold_release_plan import build_gold_release_spec
+
+        if not automatic_candidate_id or not automatic_run_id:
+            raise RefreshStateError("Incomplete automatic subprocess identity")
+        if stage not in {"bronze", "silver", "gold", "publish"}:
+            raise RefreshStateError("Stage is outside automatic ETL scope")
+        store = RefreshStateStore()
+        state = store.load()
+        receipt = automatic_receipt(state, state.pending)
+        if (
+            receipt is None
+            or receipt.candidate_id != automatic_candidate_id
+            or receipt.run_id != automatic_run_id
+        ):
+            raise RefreshStateError("No matching automatic subprocess reservation")
+
+        aws = runtime_aws_session()
+
+        def gate(checked_store, *, candidate_id, run_id):
+            return require_runtime_authorization(
+                checked_store,
+                candidate_id=candidate_id,
+                run_id=run_id,
+                aws_session=aws,
+            )
+
+        pending = require_write_owner(
+            store,
+            SimpleNamespace(
+                dag_id=DAG_ID,
+                run_id=automatic_run_id,
+                conf={CONF_KEY: automatic_candidate_id},
+            ),
+            execution_contract,
+            automatic_check=gate,
+        )
+        if stage == "bronze":
+            if raw_references is None:
+                raise RefreshStateError("Automatic Bronze requires raw pins")
+            check_inputs(pending, execution_contract, raw_references)
+        if stage in {"gold", "publish"} and release_spec != build_gold_release_spec(
+            dag_id=DAG_ID, run_id=automatic_run_id, base_dir=str(PROJECT_ROOT)
+        ):
+            raise RefreshStateError("Automatic Gold release does not match bound run")
 
     pipeline = importlib.import_module("scripts.delta_medallion_pipeline")
 
@@ -145,7 +242,21 @@ def execute_stage(
     if release_spec is not None:
         task_kwargs["release_spec"] = dict(release_spec)
 
-    task(**task_kwargs)
+    if aws is not None:
+        # Importing Spark can take time. Recheck after import, immediately
+        # before running the actual stage, using the same session.
+        gate(store, candidate_id=automatic_candidate_id, run_id=automatic_run_id)
+
+    if aws is not None and stage == "bronze":
+        # Verify the exact session used by the actual S3 reader, not merely
+        # a different STS session in the parent worker.
+        client = aws.client("s3", region_name="eu-central-1")
+        try:
+            task(s3_client=client, **task_kwargs)
+        finally:
+            client.close()
+    else:
+        task(**task_kwargs)
 
 
 def main() -> None:
@@ -168,6 +279,8 @@ def main() -> None:
         default=None,
     )
 
+    parser.add_argument("--automatic-candidate-id")
+    parser.add_argument("--automatic-run-id")
     args = parser.parse_args()
 
     execution_contract = json.loads(args.execution_contract_json)
@@ -198,6 +311,11 @@ def main() -> None:
         )
         kwargs["release_spec"] = release_spec
 
+    if args.automatic_candidate_id is not None or args.automatic_run_id is not None:
+        kwargs.update(
+            automatic_candidate_id=args.automatic_candidate_id,
+            automatic_run_id=args.automatic_run_id,
+        )
     execute_stage(
         args.stage,
         execution_contract,

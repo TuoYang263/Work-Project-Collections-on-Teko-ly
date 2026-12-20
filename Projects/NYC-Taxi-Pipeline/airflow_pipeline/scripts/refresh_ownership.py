@@ -50,13 +50,26 @@ def admit_manual(store, dag_run, *, acknowledge, directory=DEFAULT_RUN_EVIDENCE_
 
 
 def require_write_owner(
-    store, dag_run, execution_contract, *, directory=DEFAULT_RUN_EVIDENCE_DIR
+    store,
+    dag_run,
+    execution_contract,
+    *,
+    directory=DEFAULT_RUN_EVIDENCE_DIR,
+    automatic_check=None,
 ):
     """Guard all data-writing task entry points, including a retry or task clear."""
     binding = _binding(dag_run)
     if CONF_KEY in (dag_run.conf or {}):
+        if automatic_check is None:
+            from scripts.refresh_authorization import require_runtime_authorization
+
+            automatic_check = require_runtime_authorization
         pending = bound_pending(
-            store, dag_id=binding.dag_id, run_id=binding.run_id, conf=dict(dag_run.conf)
+            store,
+            dag_id=binding.dag_id,
+            run_id=binding.run_id,
+            conf=dict(dag_run.conf),
+            automatic_check=automatic_check,
         )
         check_inputs(pending, execution_contract)
     else:
@@ -88,6 +101,7 @@ def require_write_owner(
                 dag_id=binding.dag_id,
                 run_id=binding.run_id,
                 conf=dict(dag_run.conf),
+                automatic_check=automatic_check,
             )
             != pending
         ):

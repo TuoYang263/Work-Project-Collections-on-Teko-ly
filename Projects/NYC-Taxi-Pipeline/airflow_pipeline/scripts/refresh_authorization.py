@@ -332,3 +332,47 @@ def prepare_automatic_raw_revisions(
         )
     finally:
         client.close()
+
+
+def runtime_policy_path():
+    """Unset means discovery-only; configuring AWS alone never enables refresh."""
+    import os
+
+    value = os.getenv("NYC_V2_REFRESH_POLICY_PATH")
+    return Path(value) if value else None
+
+
+def runtime_scope():
+    import os
+
+    path = runtime_policy_path()
+    _check(path is not None, "Automatic refresh policy path is not configured")
+    return path, os.getenv("NYC_V2_RAW_BUCKET"), os.getenv("NYC_V2_SERVING_BUCKET")
+
+
+def runtime_aws_session():
+    import os
+    import boto3
+
+    return boto3.Session(
+        region_name=os.getenv("AWS_REGION", REGION),
+        profile_name=os.getenv("AWS_PROFILE") or None,
+    )
+
+
+def require_runtime_authorization(store, *, candidate_id, run_id, aws_session=None):
+    """Live task/trigger gate using the operator-mounted policy and runtime scope."""
+    path, raw_bucket, serving_bucket = runtime_scope()
+    policy = load_authorization_policy(path)
+    _check(policy.enabled, "Automatic refresh policy is disabled or missing")
+    if aws_session is None:
+        aws_session = runtime_aws_session()
+    return require_automatic_refresh(
+        store,
+        policy,
+        aws_session,
+        candidate_id=candidate_id,
+        run_id=run_id,
+        raw_bucket=raw_bucket,
+        serving_bucket=serving_bucket,
+    )

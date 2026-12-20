@@ -74,20 +74,47 @@ extend the deadline, or delete resources. Existing certified delivery and
 ACK/reconciliation paths remain independent of admission. A new automatic
 attempt after expiry needs deliberate recovery; it is not implemented here.
 
-## Staging boundary
+## B2.3 — controlled ETL runtime
 
-B2.2 is an offline-verifiable authorization contract plus the guarded Raw
-Preparation entry point. The current scheduler remains discovery-only.
-Legacy/manual runs without an automatic receipt retain their existing
-behavior. A run bound to an automatic receipt cannot enter legacy raw
-preparation without its policy gate, and `bound_pending` refuses automatic
-compute until the next runtime integration wires the live policy gate through
-trigger and task entry points. This deliberately prevents an accidental
-manual/REST trigger of a half-integrated automatic execution.
+The existing daily discovery DAG now prepares a newly reserved candidate,
+admits it under the live policy, pins raw revisions, checks them remotely,
+and submits the existing medallion DAG with the deterministic bound run ID.
+No-change, busy owner, and recovery-required results skip admission. An
+unadmitted pre-existing pending candidate needs explicit recovery, not
+implicit auto-adoption. An existing exact child run is observed, not reset
+or submitted a second time. An unexpected run, mismatched evidence or failed
+child stops the controller without releasing its ownership.
 
-B2.3 and subsequent resource work must integrate authorization into each
-new side-effect boundary, enforce real task/subprocess/API timeouts (a receipt
-deadline by itself cannot stop an in-flight call), lease renewable credentials,
-verify the allowed Terraform plan and owned stack, and preserve safe cleanup
-and certified recovery after policy expiry. No cloud API invocation is needed
-for the B2.2 unit/regression tests.
+The operator must configure these environment variables on the trusted
+Airflow worker (and mount the policy read-only):
+
+- `NYC_V2_REFRESH_POLICY_PATH`: approved policy JSON path
+- `NYC_V2_RAW_BUCKET`, `NYC_V2_SERVING_BUCKET`: exact approved buckets
+- AWS SDK region and renewable credential provider (the existing
+  `AWS_REGION` (defaults to eu-central-1) and optional `AWS_PROFILE`).
+
+Without an enabled policy, new automatic admission is not performed.
+This patch does not mount a policy, configure IAM, enable a schedule, or
+create AWS resources. Legacy/manual execution remains supported, and
+legacy entry points without the live policy gate cannot start auto compute.
+
+A rescheduling Airflow sensor observes the child without holding a worker
+slot or the exclusive write pool while it waits. Success requires durable
+V2 run evidence and matching published lineage, not merely a successful
+Airflow state. The sensor does not deliver caches, commit Watermark, release
+ownership or create/destroy infrastructure. Those remain separate operations.
+
+Each automatic stage rechecks live policy, exact run ownership, active run
+evidence and deadline inside the worker and subprocess. The parent bounds
+the subprocess by the original admission deadline and terminates its process
+group on timeout or cancellation. Automatic retries of compute tasks are
+rejected: Airflow retry/clear is not proof that the previous writer has
+stopped. Do not clear tasks or discard ownership to bypass recovery.
+After a hard worker/host failure, reconcile process quiescence, durable
+evidence and owned resources before further writes. These checks do not prove
+termination of every remote API call or orphan after abrupt host death.
+
+B2.4+ still needs controlled resource lifecycle, certified delivery/commit,
+failure reconciliation, and actual renewable credentials and runtime
+acceptance. The receipt is not a monetary hard cap. No live cloud
+invocation is required by the B2.3 unit/regression suite.

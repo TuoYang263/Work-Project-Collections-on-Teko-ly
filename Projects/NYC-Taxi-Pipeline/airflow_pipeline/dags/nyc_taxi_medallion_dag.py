@@ -9,6 +9,7 @@ import sys
 from datetime import datetime, timedelta
 
 from airflow import DAG
+from airflow.exceptions import AirflowFailException
 from airflow.operators.python import (
     BranchPythonOperator,
     PythonOperator,
@@ -37,12 +38,22 @@ from scripts.run_lifecycle import (
 )
 from scripts.gold_release_plan import build_gold_release_spec
 from scripts.refresh_execution import (
-    CONF_KEY, bound_pending, rolling_contract, check_inputs, capture_published_lineage,
+    CONF_KEY,
+    bound_pending,
+    rolling_contract,
+    check_inputs,
+    capture_published_lineage,
+    automatic_receipt,
+    read_reserved_pending,
 )
-from scripts.refresh_state_store import RefreshStateStore
+from scripts.refresh_state_store import RefreshStateStore, RefreshStateConflict
+from scripts.refresh_authorization import require_runtime_authorization
 from scripts.refresh_state import ExecutionBinding, ExecutionOwner
 from scripts.refresh_ownership import (
-    WRITE_POOL, admit_manual, require_write_owner, release_manual_success,
+    WRITE_POOL,
+    admit_manual,
+    require_write_owner,
+    release_manual_success,
 )
 from scripts.refresh_ssh_transport import SSHTransport
 
@@ -74,8 +85,11 @@ def validate_execution_contract(**context):
         )
         # Lazy transport construction: no SSH for a known conflict or first run.
         admit_manual(
-            RefreshStateStore(), dag_run,
-            acknowledge=lambda committed: SSHTransport.from_environment().acknowledge(committed),
+            RefreshStateStore(),
+            dag_run,
+            acknowledge=lambda committed: SSHTransport.from_environment().acknowledge(
+                committed
+            ),
         )
 
     airflow_run_id = dag_run.run_id if dag_run is not None else "<no-dag-run>"
@@ -94,9 +108,31 @@ def validate_execution_contract(**context):
 
 def _pending_for_run(dag_run):
     return bound_pending(
-        RefreshStateStore(), dag_id=dag_run.dag_id,
-        run_id=dag_run.run_id, conf=dict(dag_run.conf or {}),
+        RefreshStateStore(),
+        dag_id=dag_run.dag_id,
+        run_id=dag_run.run_id,
+        conf=dict(dag_run.conf or {}),
+        automatic_check=require_runtime_authorization,
     )
+
+
+def _automatic_stage_kwargs(store, pending, context):
+    if pending is None:
+        return {}
+    state = store.load()
+    if state.pending != pending:
+        raise RefreshStateConflict("Refresh reservation changed before subprocess")
+    receipt = automatic_receipt(state, pending)
+    if receipt is None:
+        return {}
+    # A worker can die before reaping a detached Spark process. Airflow retry
+    # or task clear is not evidence that the earlier writer has stopped.
+    ti = context.get("ti") or context.get("task_instance")
+    if ti is None or ti.try_number != 1:
+        raise AirflowFailException(
+            "Automatic stage retry requires reconciled quiescence"
+        )
+    return {"automatic_authorization": receipt}
 
 
 def resolve_raw_inputs(execution_contract, **context):
@@ -111,44 +147,72 @@ def resolve_raw_inputs(execution_contract, **context):
 
 def execute_bronze(execution_contract, raw_references, **context):
     dag_run = context["dag_run"]
-    pending = require_write_owner(RefreshStateStore(), dag_run, execution_contract)
+    store = RefreshStateStore()
+    pending = require_write_owner(store, dag_run, execution_contract)
     if pending is not None:
         if raw_references is None:
             raise ValueError("Missing controlled raw inputs")
         check_inputs(pending, execution_contract, raw_references)
-    submit_stage(stage="bronze", execution_contract=execution_contract,
-                 raw_references=raw_references)
+    submit_stage(
+        stage="bronze",
+        execution_contract=execution_contract,
+        raw_references=raw_references,
+        **_automatic_stage_kwargs(store, pending, context),
+    )
     # Only a successfully completed Bronze subprocess can return these inputs.
     return raw_references
 
 
 def execute_publish(execution_contract, release_spec, bronze_references, **context):
     dag_run = context["dag_run"]
-    pending = require_write_owner(RefreshStateStore(), dag_run, execution_contract)
+    store = RefreshStateStore()
+    pending = require_write_owner(store, dag_run, execution_contract)
     if pending is not None:
         if bronze_references is None:
             raise ValueError("Missing controlled Bronze evidence")
         check_inputs(pending, execution_contract, bronze_references)
         if release_spec != build_gold_release_spec(
-            dag_id=dag_run.dag_id, run_id=dag_run.run_id, base_dir=project_config.BASE_DIR
+            dag_id=dag_run.dag_id,
+            run_id=dag_run.run_id,
+            base_dir=project_config.BASE_DIR,
         ):
             raise ValueError("Gold release specification differs from bound run")
-    submit_stage(stage="publish", execution_contract=execution_contract,
-                 release_spec=release_spec)
+    submit_stage(
+        stage="publish",
+        execution_contract=execution_contract,
+        release_spec=release_spec,
+        **_automatic_stage_kwargs(store, pending, context),
+    )
     if pending is not None:
-        # Recheck the reservation after the subprocess, before recording proof.
-        if _pending_for_run(dag_run) != pending:
+        # Recording a completed side effect is not authorization for new work.
+        if (
+            read_reserved_pending(
+                store,
+                dag_id=dag_run.dag_id,
+                run_id=dag_run.run_id,
+                conf=dict(dag_run.conf or {}),
+            )
+            != pending
+        ):
             raise ValueError("Refresh reservation changed during publish")
         capture_published_lineage(
-            pending, execution_contract=execution_contract,
-            bronze_references=bronze_references, release_spec=release_spec,
+            pending,
+            execution_contract=execution_contract,
+            bronze_references=bronze_references,
+            release_spec=release_spec,
             base_dir=project_config.BASE_DIR,
         )
 
 
 def execute_owned_stage(stage, execution_contract, release_spec=None, **context):
-    require_write_owner(RefreshStateStore(), context["dag_run"], execution_contract)
-    submit_stage(stage=stage, execution_contract=execution_contract, release_spec=release_spec)
+    store = RefreshStateStore()
+    pending = require_write_owner(store, context["dag_run"], execution_contract)
+    submit_stage(
+        stage=stage,
+        execution_contract=execution_contract,
+        release_spec=release_spec,
+        **_automatic_stage_kwargs(store, pending, context),
+    )
 
 
 def route_execution(

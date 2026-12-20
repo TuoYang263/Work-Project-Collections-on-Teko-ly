@@ -327,6 +327,7 @@ def resolve_raw_file_paths(
 def resolve_bronze_s3_paths(
     raw_file_months: List[str],
     raw_references: list[dict],
+    s3_client=None,
 ) -> List[str]:
     """Resolve validated S3 raw versions to local Bronze inputs."""
 
@@ -336,10 +337,11 @@ def resolve_bronze_s3_paths(
     if not raw_references:
         raise ValueError("Bronze requires versioned S3 raw references")
 
-    s3_client = create_s3_client(
-        region=os.getenv("AWS_REGION", "eu-central-1"),
-        profile=os.getenv("AWS_PROFILE") or None,
-    )
+    if s3_client is None:
+        s3_client = create_s3_client(
+            region=os.getenv("AWS_REGION", "eu-central-1"),
+            profile=os.getenv("AWS_PROFILE") or None,
+        )
 
     output_dir = os.path.join(
         config.TMP_PARQUET_PATH,
@@ -358,6 +360,7 @@ def resolve_bronze_s3_paths(
 def write_bronze(
     raw_file_months: List[str],
     raw_references: list[dict] | None = None,
+    s3_client=None,
 ) -> str:
     """
     Ingest raw monthly parquet files and persist as a single Delta table (Bronze).
@@ -375,6 +378,7 @@ def write_bronze(
     local_paths = resolve_bronze_s3_paths(
         raw_file_months=raw_file_months,
         raw_references=raw_references,
+        **({"s3_client": s3_client} if s3_client is not None else {}),
     )
     if not local_paths:
         raise RuntimeError("No input files found for Bronze ingest.")
@@ -1397,6 +1401,7 @@ def export_all_gold_to_bigquery():
 def bronze_task(
     execution_contract: dict,
     raw_references: list[dict] | None = None,
+    s3_client=None,
     **_,
 ):
     """Run Bronze using versioned S3 raw references."""
@@ -1416,6 +1421,7 @@ def bronze_task(
     return write_bronze(
         raw_file_months=raw_file_months,
         raw_references=raw_references,
+        **({"s3_client": s3_client} if s3_client is not None else {}),
     )
 
 
