@@ -79,8 +79,15 @@ class RefreshStateStore:
         self.path = self.directory / "refresh_state.json"
         self.lock_path = self.directory / ".refresh_state.lock"
 
+    def _require_live_directory(self) -> None:
+        if (self.directory.parent / ".control-volume-migrated").exists():
+            raise RefreshStateError(
+                "Control state migrated to Docker volume; use the Airflow container"
+            )
+
     @contextmanager
     def _locked(self, *, bootstrap: bool = False) -> Iterator[bool]:
+        self._require_live_directory()
         if not self.directory.is_dir() or self.directory.is_symlink():
             raise RefreshStateError("Missing or unsafe state directory")
         flags = os.O_RDWR | os.O_NOFOLLOW
@@ -113,6 +120,7 @@ class RefreshStateStore:
 
     def initialize(self) -> RefreshState:
         """Explicit first bootstrap; never reset missing or corrupt state."""
+        self._require_live_directory()
         _ensure_directory(self.directory)
         # Ensure a recently created state directory entry is durable.
         _fsync_directory(self.directory.parent)

@@ -1,3 +1,11 @@
+# Keep the control plane on one Docker-managed Linux filesystem.  This volume
+# is external: a missing volume is a deployment error, not a fresh state store.
+x-control-mount: &control-mount
+  type: volume
+  source: nyc-v2-control
+  target: /opt/airflow/data/control
+  volume:
+    nocopy: true
 
 services:
   airflow-worker:
@@ -21,19 +29,42 @@ services:
 
     volumes:
       - nyc-v2-delta:/opt/airflow/data/delta
+      - *control-mount
 
   airflow-scheduler:
     volumes:
       - nyc-v2-delta:/opt/airflow/data/delta
+      - *control-mount
 
   airflow-dag-processor:
     volumes:
       - nyc-v2-delta:/opt/airflow/data/delta
+      - *control-mount
 
   airflow-cli:
     volumes:
       - nyc-v2-delta:/opt/airflow/data/delta
+      - *control-mount
+
+  airflow-apiserver:
+    volumes:
+      - *control-mount
+
+  airflow-triggerer:
+    volumes:
+      - *control-mount
+
+  airflow-init:
+    volumes:
+      - *control-mount
+
+  flower:
+    volumes:
+      - *control-mount
 
 volumes:
+  nyc-v2-control:
+    name: nyc-v2-control
+    external: true
   nyc-v2-delta:
     name: nyc-v2-delta

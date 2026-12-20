@@ -52,6 +52,10 @@ def evidence_write_lock(
     """
     _require_id("run_id", run_id)
     directory = Path(directory)
+    if (directory.parent / ".control-volume-migrated").exists():
+        raise RuntimeError(
+            "Control state migrated to Docker volume; use the Airflow container"
+        )
     lock_dir = directory / ".locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_path = lock_dir / f"{hashlib.sha256(run_id.encode('utf-8')).hexdigest()}.lock"
