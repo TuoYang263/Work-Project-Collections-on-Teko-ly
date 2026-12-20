@@ -39,35 +39,27 @@ def _hex_id(value, size):
         and re.fullmatch(
             r"[0-9a-f]{%d}" % size,
             value,
-        ) is not None
+        )
+        is not None
     )
 
 
 def _release_metadata(contract):
-    return {
-        key: contract[key]
-        for key in store.RELEASE_FIELDS
-    }
+    return {key: contract[key] for key in store.RELEASE_FIELDS}
 
 
 def _pointer(contract):
     metadata = _release_metadata(contract)
 
     return {
-        **{
-            key: contract[key]
-            for key in POINTER_FIELDS
-        },
-        "release_metadata_sha256": hashlib.sha256(
-            json_bytes(metadata)
-        ).hexdigest(),
+        **{key: contract[key] for key in POINTER_FIELDS},
+        "release_metadata_sha256": hashlib.sha256(json_bytes(metadata)).hexdigest(),
     }
 
 
 def _release_directory(root, release_id):
     _require(
-        isinstance(release_id, str)
-        and RELEASE_PATTERN.fullmatch(release_id),
+        isinstance(release_id, str) and RELEASE_PATTERN.fullmatch(release_id),
         "Invalid cache release ID",
     )
 
@@ -104,9 +96,7 @@ def _read_active(root):
 
     _require(
         isinstance(pointer, dict)
-        and set(pointer) == set(POINTER_FIELDS) | {
-            "release_metadata_sha256"
-        }
+        and set(pointer) == set(POINTER_FIELDS) | {"release_metadata_sha256"}
         and type(pointer["schema_version"]) is int
         and pointer["schema_version"] == 1
         and _hex_id(pointer["activation_id"], 64)
@@ -125,8 +115,7 @@ def _read_active(root):
     metadata_path = directory / store.METADATA_NAME
 
     _require(
-        metadata_path.is_file()
-        and not metadata_path.is_symlink(),
+        metadata_path.is_file() and not metadata_path.is_symlink(),
         "Missing or unsafe release metadata",
     )
 
@@ -193,6 +182,8 @@ def activate_certified_release(
     reconciliation: dict,
     *,
     expected_active: str | None,
+    delivery_reservation=None,
+    cache_predecessor=None,
 ) -> dict:
     """Certify/store release, then compare-and-swap the active pointer.
 
@@ -202,8 +193,7 @@ def activate_certified_release(
     """
 
     _require(
-        expected_active is None
-        or _hex_id(expected_active, 64),
+        expected_active is None or _hex_id(expected_active, 64),
         "Invalid expected active activation",
     )
 
@@ -224,6 +214,34 @@ def activate_certified_release(
     with store._publish_lock(root):
         current = _read_active(root)
 
+        from scripts.refresh_delivery_reservation import (
+            DeliveryReservation,
+            read_reservation,
+        )
+
+        reserved = read_reservation(root)
+        if reserved is not None or delivery_reservation is not None:
+            _require(
+                isinstance(delivery_reservation, DeliveryReservation)
+                and reserved == delivery_reservation,
+                "Cache activation requires matching delivery reservation",
+            )
+            _require(
+                reserved.activation_id == pointer["activation_id"]
+                and reserved.predecessor_id == expected_active,
+                "Reserved activation identity mismatch",
+            )
+
+        from scripts.refresh_state import DeliveryIdentity
+
+        if cache_predecessor is not None:
+            _require(
+                reserved is not None
+                and isinstance(cache_predecessor, DeliveryIdentity)
+                and cache_predecessor.activation_id == expected_active,
+                "Invalid reserved cache predecessor",
+            )
+
         directory = _release_directory(
             root,
             contract["gold_release_id"],
@@ -238,21 +256,23 @@ def activate_certified_release(
             store._fsync_directory(root)
             return pointer
 
-        current_id = (
-            current["activation_id"]
-            if current
-            else None
-        )
+        current_id = current["activation_id"] if current else None
 
         _require(
             current_id == expected_active,
             "Stale expected active activation",
         )
 
-        if current is not None:
+        if cache_predecessor is not None:
             _require(
-                publication["previous_active"]
-                == active_identity(current),
+                current is not None
+                and DeliveryIdentity.from_active_pointer(current) == cache_predecessor,
+                "Pinned cache predecessor mismatch",
+            )
+        elif current is not None:
+            # Legacy callers retain the warehouse-lineage constraint.
+            _require(
+                publication["previous_active"] == active_identity(current),
                 "Certified predecessor mismatch",
             )
 
