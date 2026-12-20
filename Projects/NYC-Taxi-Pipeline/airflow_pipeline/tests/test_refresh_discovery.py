@@ -163,6 +163,7 @@ def committed_store(observed):
     store = Mock()
     state = Mock()
     state.pending = None
+    state.effective_owner = None
     state.revision = 10
     state.committed_sources = committed
     state.committed = Mock()
@@ -380,3 +381,43 @@ def test_state_changes_during_initial_preflight(environment):
     discover.assert_not_called()
     download.assert_not_called()
     assert store.load().pending.candidate_id == candidate().candidate_id
+
+
+
+def test_manual_owner_returns_busy_without_discovery_or_ack(environment):
+    from scripts.refresh_state import ExecutionBinding
+    store, discover, download = environment
+    state = store.acquire_manual(ExecutionBinding("dag", "manual"), expected_revision=0)
+    acknowledge = Mock(side_effect=AssertionError("Must not contact cache"))
+    result = discovery.run_discovery(store, Mock(), acknowledge=acknowledge)
+    assert result.action is discovery.DiscoveryAction.OWNER_BUSY
+    assert store.load() == state
+    acknowledge.assert_not_called()
+    discover.assert_not_called()
+    download.assert_not_called()
+
+
+def test_committed_refresh_owner_blocks_new_candidate_after_ack(environment):
+    from scripts.refresh_state import DeliveryIdentity
+    from scripts.refresh_commit import VerifiedDeliveryEvidence
+    from test_refresh_execution import reserve
+    from test_refresh_state import pointer
+    store, discover, download = environment
+    pending = reserve(store).pending
+    delivery = DeliveryIdentity.from_active_pointer(pointer(pending.execution))
+    bound = store.bind_expected_delivery(pending.candidate_id, delivery,
+                                        expected_revision=store.load().revision)
+    state = store.commit_verified_delivery(
+        pending.candidate_id,
+        VerifiedDeliveryEvidence(pending.candidate_id, pending.raw_references,
+                                 pending.execution, delivery),
+        expected_revision=bound.revision,
+    )
+    acknowledge = Mock(return_value=delivery)
+    result = discovery.run_discovery(store, Mock(), acknowledge=acknowledge)
+    assert result.action is discovery.DiscoveryAction.RECOVERY_REQUIRED
+    assert result.candidate_id == pending.candidate_id
+    assert store.load() == state
+    acknowledge.assert_called_once_with(state.committed)
+    discover.assert_not_called()
+    download.assert_not_called()

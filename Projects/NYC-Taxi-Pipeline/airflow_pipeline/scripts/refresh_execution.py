@@ -8,7 +8,7 @@ from pathlib import Path
 import json
 
 from scripts.gold_release_plan import build_gold_release_spec
-from scripts.refresh_state import ExecutionBinding, PendingCandidate, RefreshStateError
+from scripts.refresh_state import ExecutionBinding, ExecutionOwner, PendingCandidate, RefreshStateError
 from scripts.refresh_state_store import RefreshStateConflict
 from scripts.rolling_execution_contract import build_rolling_execution_contract
 from scripts.source_discovery import DiscoveryResult
@@ -37,6 +37,7 @@ def bound_pending(store, *, dag_id, run_id, conf) -> PendingCandidate:
     pending = state.pending
     if (
         pending is None or pending.candidate_id != conf[CONF_KEY]
+        or state.effective_owner != ExecutionOwner.refresh(pending.candidate_id)
         or not pending.raw_ready
         or pending.execution != ExecutionBinding(dag_id, run_id)
         or pending.expected_delivery is not None
@@ -163,12 +164,15 @@ def verify_staged_lineage(pending, manifest_bytes, *, directory=DEFAULT_RUN_EVID
 
 
 def reserve_failed_run_retry(store, *, old_execution, new_run_id, expected_revision,
-                             directory=DEFAULT_RUN_EVIDENCE_DIR):
+                             verify_quiescence=None, directory=DEFAULT_RUN_EVIDENCE_DIR):
     """Explicitly reserve a NEW run after authoritative failure reconciliation.
 
     Never clear/reuse an old controlled DagRun or retry an ambiguous run.
     Operators must not concurrently clear tasks or edit Airflow run states.
     This reserves identity only; it does not trigger or approve paid compute.
+    The trusted runtime adapter must independently verify that no old
+    writing task or subprocess remains active, and return old_execution.
+    An Airflow FAILED record alone does not establish process quiescence.
     """
     from scripts.reconciliation_airflow import inspect_reconciliation
 
@@ -178,13 +182,18 @@ def reserve_failed_run_retry(store, *, old_execution, new_run_id, expected_revis
     if new_execution == old_execution:
         raise RefreshStateError("Retry requires a new run identity")
 
-    def transition(state):
-        pending = state.pending
-        if (
-            pending is None or pending.execution != old_execution
-            or pending.expected_delivery is not None
-        ):
-            raise RefreshStateConflict("Retry is no longer eligible")
+    snapshot = store.load()
+    pending = snapshot.pending
+    if (
+        snapshot.revision != expected_revision or pending is None
+        or pending.execution != old_execution or pending.expected_delivery is not None
+        or snapshot.effective_owner != ExecutionOwner.refresh(pending.candidate_id)
+    ):
+        raise RefreshStateConflict("Retry is no longer eligible")
+    if verify_quiescence is None:
+        raise RefreshStateError("Previous execution quiescence verification is required")
+
+    def verify():
         report = inspect_reconciliation(old_execution.dag_id, old_execution.run_id,
                                         directory=directory)
         if (
@@ -213,6 +222,15 @@ def reserve_failed_run_retry(store, *, old_execution, new_run_id, expected_revis
                 raise
         else:
             raise RefreshStateError("Retry DagRun already exists")
+        if verify_quiescence(old_execution) != old_execution:
+            raise RefreshStateError("Previous execution quiescence is not verified")
+
+    # Metadata and process checks can be slow; do not hold the state file lock.
+    verify()
+
+    def transition(state):
+        if state != snapshot:
+            raise RefreshStateConflict("Retry ownership changed during reconciliation")
         return replace(pending, execution=new_execution)
 
     return store._update_pending(expected_revision, transition)

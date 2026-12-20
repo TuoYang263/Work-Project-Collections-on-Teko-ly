@@ -22,6 +22,7 @@ from scripts.refresh_coordinator import (
 )
 from scripts.refresh_commit import VerifiedDeliveryEvidence
 from scripts.refresh_recovery import RecoveryAction as Action
+from scripts.refresh_ownership import release_completed_refresh
 from scripts.refresh_state import DeliveryIdentity, RefreshStateError
 from scripts.refresh_state_store import (
     RefreshStateStore, RefreshStateConflict, RefreshStateDurabilityError,
@@ -159,12 +160,18 @@ class RefreshCoordinatorTests(unittest.TestCase):
         self.assertEqual(committed.revision, state.revision + 1)
         self.assertIsNone(committed.initial_predecessor)
         self.assertIsNone(committed.pending)
-        self.assertEqual(self.recover(inputs)[0], Action.IDLE)
+        self.assertEqual(self.recover(inputs)[0], Action.RECONCILE_COMPLETION)
 
     def test_next_revision_preserves_committed_until_new_activation(self):
         state, inputs = self.prepare()
         first = activation.activate_certified_release(self.cache, **inputs, expected_active=None)
         _, old = self.recover(inputs)
+        # This is a local synthetic delivery fixture with no temporary stack;
+        # use trusted test adapters, never these lambdas in the live runtime.
+        release_completed_refresh(
+            self.store, old.committed.candidate_id,
+            acknowledge=lambda c: c.delivery, verify_cleanup=lambda c: c.candidate_id,
+        )
         next_state = reserve(self.store, value=candidate(digest="b" * 64), run_id="manual__second")
         self.assertEqual(next_state.committed, old.committed)
         lineage = publish_receipt(next_state.pending, self.root, self.evidence_dir)
@@ -208,7 +215,7 @@ class RefreshCoordinatorTests(unittest.TestCase):
             with self.assertRaises(RefreshStateDurabilityError):
                 self.recover(inputs)
         self.assertEqual(self.store.load().revision, state.revision + 1)
-        self.assertEqual(self.recover(inputs)[0], Action.IDLE)
+        self.assertEqual(self.recover(inputs)[0], Action.RECONCILE_COMPLETION)
 
     def test_tampered_active_file_stops(self):
         state, inputs = self.prepare()

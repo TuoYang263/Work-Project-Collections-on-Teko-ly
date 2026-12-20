@@ -6,6 +6,7 @@ from scripts.refresh_state import (
     CommittedWatermark,
     DeliveryIdentity,
     ExecutionBinding,
+    ExecutionOwner,
     PendingCandidate,
     RefreshStateError,
 )
@@ -75,6 +76,8 @@ def commit_and_acknowledge_delivery(store, evidence, *, acknowledge):
     if not isinstance(evidence, VerifiedDeliveryEvidence):
         raise RefreshStateError("Verified delivery evidence required")
     state = store.load()
+    if state.effective_owner not in (None, ExecutionOwner.refresh(evidence.candidate_id)):
+        raise RefreshStateError("A different operation owns shared resources")
     if state.committed is None or not matches_committed(state.committed, evidence):
         store.commit_verified_delivery(
             evidence.candidate_id, evidence, expected_revision=state.revision
@@ -83,6 +86,10 @@ def commit_and_acknowledge_delivery(store, evidence, *, acknowledge):
     state = store.load()
     if state.committed is None or not matches_committed(state.committed, evidence):
         raise RefreshStateError("Committed delivery changed before acknowledgment")
+    if state.effective_owner not in (None, ExecutionOwner.refresh(evidence.candidate_id)):
+        raise RefreshStateError("A different operation owns shared resources")
     if acknowledge(state.committed) != evidence.delivery:
         raise RefreshStateError("Cache acknowledgment identity mismatch")
+    if store.load() != state:
+        raise RefreshStateError("State changed during acknowledgment; reconcile")
     return state

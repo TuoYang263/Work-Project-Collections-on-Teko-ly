@@ -176,9 +176,18 @@ class RefreshExecutionTests(unittest.TestCase):
             raise LookupError("Not found")
         adapter.inspect_reconciliation = inspect
         with patch.dict(sys.modules, {"scripts.reconciliation_airflow": adapter}):
+            for verifier in (None, lambda binding: None):
+                with self.assertRaises(RefreshStateError):
+                    reserve_failed_run_retry(
+                        self.store, old_execution=self.binding, new_run_id="manual__retry",
+                        expected_revision=self.state.revision, directory=self.directory,
+                        verify_quiescence=verifier,
+                    )
+                self.assertEqual(self.store.load(), self.state)
             retried = reserve_failed_run_retry(
                 self.store, old_execution=self.binding, new_run_id="manual__retry",
                 expected_revision=self.state.revision, directory=self.directory,
+                verify_quiescence=lambda binding: binding,
             )
         self.assertEqual(retried.pending.raw_references, self.pending.raw_references)
         self.assertEqual(retried.pending.candidate_id, self.pending.candidate_id)
@@ -195,6 +204,7 @@ class RefreshExecutionTests(unittest.TestCase):
                 reserve_failed_run_retry(
                     self.store, old_execution=self.binding, new_run_id="manual__retry",
                     expected_revision=self.state.revision, directory=self.directory,
+                    verify_quiescence=lambda binding: binding,
                 )
         self.assertEqual(self.store.load(), self.state)
 

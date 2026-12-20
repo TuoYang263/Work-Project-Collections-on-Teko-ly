@@ -37,6 +37,7 @@ def test_symlink_rejected(tmp_path):
 def test_commit_acknowledgment_order():
     from unittest.mock import Mock
     from types import SimpleNamespace
+    from scripts.refresh_state import ExecutionOwner
     from scripts.refresh_commit import (
         VerifiedDeliveryEvidence,
         commit_and_acknowledge_delivery,
@@ -44,7 +45,7 @@ def test_commit_acknowledgment_order():
 
     evidence = Mock(
         spec=VerifiedDeliveryEvidence,
-        candidate_id="test-candidate",
+        candidate_id="refresh-" + "a" * 64,
         raw_references=(),
         execution=Mock(),
         delivery=Mock(),
@@ -55,10 +56,10 @@ def test_commit_acknowledgment_order():
         execution=evidence.execution,
         delivery=evidence.delivery,
     )
-    before = SimpleNamespace(committed=None, revision=1)
-    after = SimpleNamespace(committed=committed, revision=2)
+    before = SimpleNamespace(committed=None, revision=1, effective_owner=ExecutionOwner.refresh(evidence.candidate_id))
+    after = SimpleNamespace(committed=committed, revision=2, effective_owner=ExecutionOwner.refresh(evidence.candidate_id))
     store = Mock()
-    store.load.side_effect = [before, after]
+    store.load.side_effect = [before, after, after]
 
     def acknowledge(value):
         store.commit_verified_delivery.assert_called_once_with(
@@ -78,6 +79,7 @@ def test_commit_acknowledgment_order():
 def test_commit_acknowledgment_failure(failure):
     from unittest.mock import Mock
     from types import SimpleNamespace
+    from scripts.refresh_state import ExecutionOwner
     from scripts.refresh_commit import (
         VerifiedDeliveryEvidence,
         commit_and_acknowledge_delivery,
@@ -85,7 +87,7 @@ def test_commit_acknowledgment_failure(failure):
 
     evidence = Mock(
         spec=VerifiedDeliveryEvidence,
-        candidate_id="test-candidate",
+        candidate_id="refresh-" + "a" * 64,
         raw_references=(),
         execution=Mock(),
         delivery=Mock(),
@@ -98,8 +100,8 @@ def test_commit_acknowledgment_failure(failure):
     )
     store = Mock()
     store.load.side_effect = [
-        SimpleNamespace(committed=None, revision=1),
-        SimpleNamespace(committed=committed, revision=2),
+        SimpleNamespace(committed=None, revision=1, effective_owner=ExecutionOwner.refresh(evidence.candidate_id)),
+        SimpleNamespace(committed=committed, revision=2, effective_owner=ExecutionOwner.refresh(evidence.candidate_id)),
     ]
     ack = Mock(return_value=evidence.delivery)
     if failure == "commit":
@@ -120,6 +122,7 @@ def test_commit_acknowledgment_failure(failure):
 def test_commit_acknowledgment_replay():
     from unittest.mock import Mock
     from types import SimpleNamespace
+    from scripts.refresh_state import ExecutionOwner
     from scripts.refresh_commit import (
         VerifiedDeliveryEvidence,
         commit_and_acknowledge_delivery,
@@ -127,7 +130,7 @@ def test_commit_acknowledgment_replay():
 
     evidence = Mock(
         spec=VerifiedDeliveryEvidence,
-        candidate_id="test-candidate",
+        candidate_id="refresh-" + "a" * 64,
         raw_references=(),
         execution=Mock(),
         delivery=Mock(),
@@ -138,7 +141,7 @@ def test_commit_acknowledgment_replay():
         execution=evidence.execution,
         delivery=evidence.delivery,
     )
-    state = SimpleNamespace(committed=committed, revision=2)
+    state = SimpleNamespace(committed=committed, revision=2, effective_owner=ExecutionOwner.refresh(evidence.candidate_id))
     store = Mock()
     store.load.return_value = state
     ack = Mock(return_value=evidence.delivery)

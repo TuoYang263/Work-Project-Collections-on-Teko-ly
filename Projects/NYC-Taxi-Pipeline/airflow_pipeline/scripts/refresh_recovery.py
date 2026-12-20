@@ -15,6 +15,7 @@ class RecoveryAction(str, Enum):
     WAIT = "WAIT"
     STOP = "STOP"
     IDLE = "IDLE"
+    RECONCILE_COMPLETION = "RECONCILE_COMPLETION"
     RESUME_PREPARATION = "RESUME_PREPARATION"
     RECONCILE_EXECUTION = "RECONCILE_EXECUTION"
     RETRY_DELIVERY = "RETRY_DELIVERY"
@@ -85,6 +86,8 @@ def decide_recovery(state: RefreshState, observed: CacheObservation) -> Recovery
     ):
         return RecoveryAction.STOP
     if pending is None:
+        if state.effective_owner is not None:
+            return RecoveryAction.RECONCILE_COMPLETION
         return RecoveryAction.IDLE
     if pending.expected_delivery is not None:
         return RecoveryAction.RETRY_DELIVERY

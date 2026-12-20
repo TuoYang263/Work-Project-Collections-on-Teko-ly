@@ -21,6 +21,7 @@ from scripts.refresh_candidate import RefreshCandidate
 from scripts.refresh_state import (
     DeliveryIdentity,
     ExecutionBinding,
+    ExecutionOwner,
     PendingCandidate,
     RefreshState,
     RefreshStateError,
@@ -194,7 +195,10 @@ class RefreshStateStore:
             pending = transition(current)
             if pending == current.pending:
                 return current
-            updated = replace(current, revision=current.revision + 1, pending=pending)
+            updated = replace(
+                current, revision=current.revision + 1, pending=pending,
+                execution_owner=ExecutionOwner.refresh(pending.candidate_id),
+            )
             self._write_locked(updated)
             return updated
 
@@ -210,7 +214,7 @@ class RefreshStateStore:
             current = self._read_locked()
             if current.revision != expected_revision:
                 raise RefreshStateConflict("Stale refresh state revision; reload")
-            if current.committed is not None or current.pending is not None:
+            if current.committed is not None or current.effective_owner is not None:
                 raise RefreshStateConflict("Historical baseline must precede candidate preparation")
             if current.initial_predecessor is not None:
                 if current.initial_predecessor == delivery:
@@ -232,6 +236,8 @@ class RefreshStateStore:
                 if state.pending.candidate_id == proposed.candidate_id:
                     return state.pending  # Retain original metadata and all pins.
                 raise RefreshStateConflict("Another refresh candidate is pending")
+            if state.effective_owner is not None:
+                raise RefreshStateConflict("Another business execution owns shared resources")
             if state.committed is not None:
                 if state.committed.candidate_id == proposed.candidate_id:
                     raise RefreshStateConflict("Candidate already committed")
@@ -241,9 +247,48 @@ class RefreshStateStore:
 
         return self._update_pending(expected_revision, transition)
 
+    def _change_owner(self, expected_revision, transition):
+        """Short CAS transaction. No network/compute inside the file lock."""
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise RefreshStateError("Invalid expected revision")
+        with self._locked():
+            current = self._read_locked()
+            if current.revision != expected_revision:
+                raise RefreshStateConflict("Stale refresh state revision; reload")
+            owner = transition(current)
+            if owner == current.execution_owner:
+                return current
+            updated = replace(current, revision=current.revision + 1, execution_owner=owner)
+            self._write_locked(updated)
+            return updated
+
+    def acquire_manual(self, execution, *, expected_revision):
+        """Reserve a manual DAG run; caller verifies admission preflight first."""
+        owner = ExecutionOwner.manual(execution)
+
+        def transition(state):
+            if state.effective_owner is None or state.effective_owner == owner:
+                return owner
+            raise RefreshStateConflict("Another business execution owns shared resources")
+
+        return self._change_owner(expected_revision, transition)
+
+    def _release_reconciled_owner(self, owner, *, expected_revision):
+        """Private CAS boundary; use refresh_ownership evidence-checking entry points."""
+        if not isinstance(owner, ExecutionOwner):
+            raise RefreshStateError("Expected execution owner")
+
+        def transition(state):
+            if state.effective_owner != owner or state.pending is not None:
+                raise RefreshStateConflict("Owner changed or refresh is still pending")
+            return None
+
+        return self._change_owner(expected_revision, transition)
+
     @staticmethod
     def _pending(state: RefreshState, candidate_id: str) -> PendingCandidate:
-        if state.pending is None or state.pending.candidate_id != candidate_id:
+        if (state.pending is None or state.pending.candidate_id != candidate_id
+            or state.effective_owner != ExecutionOwner.refresh(candidate_id)):
             raise RefreshStateConflict("Pending candidate identity mismatch")
         return state.pending
 
@@ -342,6 +387,7 @@ class RefreshStateStore:
             pending = self._pending(current, candidate_id)
             committed = validate_commit_evidence(pending, evidence)
             updated = replace(current, revision=current.revision + 1,
-                              committed=committed, pending=None, initial_predecessor=None)
+                              committed=committed, pending=None, initial_predecessor=None,
+                              execution_owner=ExecutionOwner.refresh(candidate_id))
             self._write_locked(updated)
             return updated

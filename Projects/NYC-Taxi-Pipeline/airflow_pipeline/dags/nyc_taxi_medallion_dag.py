@@ -40,6 +40,11 @@ from scripts.refresh_execution import (
     CONF_KEY, bound_pending, rolling_contract, check_inputs, capture_published_lineage,
 )
 from scripts.refresh_state_store import RefreshStateStore
+from scripts.refresh_state import ExecutionBinding, ExecutionOwner
+from scripts.refresh_ownership import (
+    WRITE_POOL, admit_manual, require_write_owner, release_manual_success,
+)
+from scripts.refresh_ssh_transport import SSHTransport
 
 from scripts import get_logger  # or scripts.logger, both ok
 
@@ -67,6 +72,11 @@ def validate_execution_contract(**context):
             settings=project_config.SETTINGS,
             dag_run_conf=dag_run_conf,
         )
+        # Lazy transport construction: no SSH for a known conflict or first run.
+        admit_manual(
+            RefreshStateStore(), dag_run,
+            acknowledge=lambda committed: SSHTransport.from_environment().acknowledge(committed),
+        )
 
     airflow_run_id = dag_run.run_id if dag_run is not None else "<no-dag-run>"
 
@@ -91,19 +101,21 @@ def _pending_for_run(dag_run):
 
 def resolve_raw_inputs(execution_contract, **context):
     dag_run = context["dag_run"]
-    if CONF_KEY not in (dag_run.conf or {}):
+    pending = require_write_owner(RefreshStateStore(), dag_run, execution_contract)
+    if pending is None:
         return run_raw_ingestion(execution_contract=execution_contract)
     # Controlled refresh reads the already pinned immutable S3 revisions.
     # No legacy ingestion, mutable latest-object lookup or arbitrary overrides.
-    return check_inputs(_pending_for_run(dag_run), execution_contract)
+    return check_inputs(pending, execution_contract)
 
 
 def execute_bronze(execution_contract, raw_references, **context):
     dag_run = context["dag_run"]
-    if CONF_KEY in (dag_run.conf or {}):
+    pending = require_write_owner(RefreshStateStore(), dag_run, execution_contract)
+    if pending is not None:
         if raw_references is None:
             raise ValueError("Missing controlled raw inputs")
-        check_inputs(_pending_for_run(dag_run), execution_contract, raw_references)
+        check_inputs(pending, execution_contract, raw_references)
     submit_stage(stage="bronze", execution_contract=execution_contract,
                  raw_references=raw_references)
     # Only a successfully completed Bronze subprocess can return these inputs.
@@ -112,9 +124,8 @@ def execute_bronze(execution_contract, raw_references, **context):
 
 def execute_publish(execution_contract, release_spec, bronze_references, **context):
     dag_run = context["dag_run"]
-    pending = None
-    if CONF_KEY in (dag_run.conf or {}):
-        pending = _pending_for_run(dag_run)
+    pending = require_write_owner(RefreshStateStore(), dag_run, execution_contract)
+    if pending is not None:
         if bronze_references is None:
             raise ValueError("Missing controlled Bronze evidence")
         check_inputs(pending, execution_contract, bronze_references)
@@ -133,6 +144,11 @@ def execute_publish(execution_contract, release_spec, bronze_references, **conte
             bronze_references=bronze_references, release_spec=release_spec,
             base_dir=project_config.BASE_DIR,
         )
+
+
+def execute_owned_stage(stage, execution_contract, release_spec=None, **context):
+    require_write_owner(RefreshStateStore(), context["dag_run"], execution_contract)
+    submit_stage(stage=stage, execution_contract=execution_contract, release_spec=release_spec)
 
 
 def route_execution(
@@ -183,6 +199,14 @@ def prepare_gold_release(**context):
 
 def on_pipeline_success(context):
     mark_pipeline_success(context)
+    dag_run = context["dag_run"]
+    if CONF_KEY not in (dag_run.conf or {}):
+        # If the callback is interrupted, the same evidence-checking release
+        # can be retried after the authoritative success is visible.
+        store = RefreshStateStore()
+        binding = ExecutionBinding(dag_run.dag_id, dag_run.run_id)
+        if store.load().effective_owner == ExecutionOwner.manual(binding):
+            release_manual_success(store, binding)
 
 
 def on_pipeline_failure(context):
@@ -227,6 +251,7 @@ with DAG(
     raw_ingestion = PythonOperator(
         task_id="ingest_raw_to_s3",
         python_callable=resolve_raw_inputs,
+        pool=WRITE_POOL,
         op_kwargs={
             "execution_contract": execution_contract.output,
         },
@@ -234,7 +259,8 @@ with DAG(
 
     gold_backfill = PythonOperator(
         task_id="gold_backfill_delta",
-        python_callable=submit_stage,
+        python_callable=execute_owned_stage,
+        pool=WRITE_POOL,
         op_kwargs={
             "stage": "gold",
             "execution_contract": execution_contract.output,
@@ -244,6 +270,7 @@ with DAG(
     bronze = PythonOperator(
         task_id="bronze_ingest_delta",
         python_callable=execute_bronze,
+        pool=WRITE_POOL,
         op_kwargs={
             "execution_contract": execution_contract.output,
             "raw_references": raw_ingestion.output,
@@ -252,7 +279,8 @@ with DAG(
 
     silver = PythonOperator(
         task_id="silver_clean_delta",
-        python_callable=submit_stage,
+        python_callable=execute_owned_stage,
+        pool=WRITE_POOL,
         op_kwargs={
             "stage": "silver",
             "execution_contract": execution_contract.output,
@@ -267,7 +295,8 @@ with DAG(
 
     gold = PythonOperator(
         task_id="gold_aggregate_delta",
-        python_callable=submit_stage,
+        python_callable=execute_owned_stage,
+        pool=WRITE_POOL,
         op_kwargs={
             "stage": "gold",
             "execution_contract": execution_contract.output,
@@ -279,6 +308,7 @@ with DAG(
     publish_full_refresh = PythonOperator(
         task_id="publish_full_refresh",
         python_callable=execute_publish,
+        pool=WRITE_POOL,
         op_kwargs={
             "execution_contract": execution_contract.output,
             "release_spec": release_spec.output,
@@ -289,7 +319,8 @@ with DAG(
 
     quality_backfill = PythonOperator(
         task_id="quality_backfill",
-        python_callable=submit_stage,
+        python_callable=execute_owned_stage,
+        pool=WRITE_POOL,
         op_kwargs={
             "stage": "quality",
             "execution_contract": execution_contract.output,

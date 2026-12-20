@@ -21,6 +21,8 @@ from scripts.source_discovery import discover_latest_window
 
 class DiscoveryAction(str, Enum):
     NO_CHANGE = "NO_CHANGE"
+    OWNER_BUSY = "OWNER_BUSY"
+    RECOVERY_REQUIRED = "RECOVERY_REQUIRED"
     PENDING_EXISTS = "PENDING_EXISTS"
     CANDIDATE_RESERVED = "CANDIDATE_RESERVED"
 
@@ -48,6 +50,10 @@ def run_discovery(
     """
 
     state = store.load()
+
+    owner = state.effective_owner
+    if owner is not None and owner.kind == "MANUAL":
+        return DiscoveryOutcome(DiscoveryAction.OWNER_BUSY, None, state.revision)
 
     # Never overwrite an unfinished refresh.
     if state.pending is not None:
@@ -78,6 +84,13 @@ def run_discovery(
     if store.load() != state:
         raise RefreshStateConflict(
             "Refresh state changed during recovery preflight; reload"
+        )
+
+    if owner is not None:
+        # A committed refresh still owns the data plane until its resource
+        # cleanup is independently verified. ACK alone cannot unlock it.
+        return DiscoveryOutcome(
+            DiscoveryAction.RECOVERY_REQUIRED, owner.candidate_id, state.revision
         )
 
     observed = discover_latest_window(session)

@@ -246,11 +246,40 @@ class CommittedWatermark:
 
 
 @dataclass(frozen=True)
+class ExecutionOwner:
+    """One business execution, independent of the worker or task attempt."""
+
+    kind: str
+    candidate_id: str | None = None
+    execution: ExecutionBinding | None = None
+
+    def __post_init__(self):
+        _require(
+            (self.kind == "REFRESH" and isinstance(self.candidate_id, str)
+             and self.candidate_id.startswith("refresh-")
+             and _hex_id(self.candidate_id[8:], 64)
+             and self.execution is None)
+            or (self.kind == "MANUAL" and self.candidate_id is None
+                and isinstance(self.execution, ExecutionBinding)),
+            "Invalid execution owner",
+        )
+
+    @classmethod
+    def refresh(cls, candidate_id):
+        return cls("REFRESH", candidate_id=candidate_id)
+
+    @classmethod
+    def manual(cls, execution):
+        return cls("MANUAL", execution=execution)
+
+
+@dataclass(frozen=True)
 class RefreshState:
     revision: int = 0
     committed: CommittedWatermark | None = None
     pending: PendingCandidate | None = None
     initial_predecessor: DeliveryIdentity | None = None
+    execution_owner: ExecutionOwner | None = None
 
     def __post_init__(self) -> None:
         _require(
@@ -276,6 +305,16 @@ class RefreshState:
             ),
             "Initial predecessor is only valid before the first commit",
         )
+        owner = self.execution_owner
+        if owner is not None:
+            _require(isinstance(owner, ExecutionOwner) and self.revision > 0,
+                     "Invalid durable execution owner")
+            if owner.kind == "MANUAL":
+                _require(self.pending is None, "Manual owner cannot share a candidate")
+            else:
+                record = self.pending if self.pending is not None else self.committed
+                _require(record is not None and owner.candidate_id == record.candidate_id,
+                         "Refresh owner must match pending or just-committed candidate")
         if self.committed is not None and self.pending is not None:
             _require(
                 self.pending.candidate.logical_months[-1]
@@ -286,6 +325,16 @@ class RefreshState:
                 self.pending.candidate_id != self.committed.candidate_id,
                 "Pending candidate has already been committed",
             )
+
+    @property
+    def effective_owner(self) -> ExecutionOwner | None:
+        # Legacy V1/V2 pending records already reserve this exact candidate.
+        # Interpret them conservatively without changing bytes on load.
+        if self.execution_owner is not None:
+            return self.execution_owner
+        if self.pending is not None:
+            return ExecutionOwner.refresh(self.pending.candidate_id)
+        return None
 
     @property
     def committed_sources(self) -> CommittedSourceState | None:
@@ -379,6 +428,17 @@ def state_to_dict(state: RefreshState) -> dict:
     if state.initial_predecessor is not None:
         record["schema_version"] = 2
         record["initial_predecessor"] = state.initial_predecessor.as_active_pointer()
+    if state.execution_owner is not None:
+        record["schema_version"] = 3
+        record["initial_predecessor"] = (
+            state.initial_predecessor.as_active_pointer() if state.initial_predecessor else None
+        )
+        owner = state.execution_owner
+        record["execution_owner"] = {
+            "kind": owner.kind,
+            "candidate_id": owner.candidate_id,
+            "execution": _execution_to_dict(owner.execution),
+        }
     return record
 
 
@@ -387,8 +447,17 @@ def state_from_dict(value: object) -> RefreshState:
     try:
         fields = {"schema_version", "revision", "committed", "pending"}
         version = value.get("schema_version") if type(value) is dict else None
-        _require(type(version) is int and version in (1, 2), "Unsupported refresh state schema")
-        record = _object(value, fields | ({"initial_predecessor"} if version == 2 else set()))
+        _require(type(version) is int and version in (1, 2, 3), "Unsupported refresh state schema")
+        if version in (2, 3):
+            fields.add("initial_predecessor")
+        owner = None
+        if version == 3:
+            fields.add("execution_owner")
+        record = _object(value, fields)
+        if version == 3:
+            encoded = _object(record["execution_owner"], {"kind", "candidate_id", "execution"})
+            owner = ExecutionOwner(encoded["kind"], encoded["candidate_id"],
+                                   _execution_from_dict(encoded["execution"]))
         state = RefreshState(
             revision=record["revision"],
             committed=_record_from_dict(record["committed"], committed=True)
@@ -396,7 +465,8 @@ def state_from_dict(value: object) -> RefreshState:
             pending=_record_from_dict(record["pending"], committed=False)
             if record["pending"] is not None else None,
             initial_predecessor=DeliveryIdentity.from_active_pointer(record["initial_predecessor"])
-            if version == 2 else None,
+            if version in (2, 3) and record["initial_predecessor"] is not None else None,
+            execution_owner=owner,
         )
         _require(state_to_dict(state) == record, "Non-canonical refresh state")
         return state
