@@ -43,6 +43,16 @@ def bound_pending(store, *, dag_id, run_id, conf) -> PendingCandidate:
         or pending.expected_delivery is not None
     ):
         raise RefreshStateError("Refresh execution is not reserved for this exact run")
+    receipt = state.automatic_authorization
+    if (
+        receipt is not None
+        and receipt.candidate_id == pending.candidate_id
+        and receipt.run_id == run_id
+    ):
+        # B2.2 authorizes raw preparation only. Until the scheduler and every
+        # paid/write task are wired to the live policy gate, even a direct
+        # Airflow trigger must not start this automatic execution.
+        raise RefreshStateError("Automatic compute authorization is not wired")
     return pending
 
 

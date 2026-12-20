@@ -274,12 +274,47 @@ class ExecutionOwner:
 
 
 @dataclass(frozen=True)
+class AutomaticAuthorization:
+    """Durable admission receipt, not a credential or proof of execution.
+
+    Keep the last receipt even after commit and owner release. Replaying a
+    candidate cannot extend its deadline or reset the start-frequency limit.
+    """
+
+    candidate_id: str
+    run_id: str
+    policy_sha256: str
+    admitted_at: int
+    expires_at: int
+    next_admission_at: int
+
+    def __post_init__(self):
+        ExecutionOwner.refresh(self.candidate_id)
+        _require(
+            self.run_id == "refresh__" + self.candidate_id,
+            "Invalid automatic execution identity",
+        )
+        _require(_hex_id(self.policy_sha256, 64), "Invalid authorization policy digest")
+        _require(
+            all(
+                type(value) is int
+                for value in (self.admitted_at, self.expires_at, self.next_admission_at)
+            )
+            and 0 < self.admitted_at < self.expires_at <= self.next_admission_at
+            and self.next_admission_at - self.admitted_at >= 86400
+            and self.expires_at - self.admitted_at <= 86400,
+            "Invalid authorization time bounds",
+        )
+
+
+@dataclass(frozen=True)
 class RefreshState:
     revision: int = 0
     committed: CommittedWatermark | None = None
     pending: PendingCandidate | None = None
     initial_predecessor: DeliveryIdentity | None = None
     execution_owner: ExecutionOwner | None = None
+    automatic_authorization: AutomaticAuthorization | None = None
 
     def __post_init__(self) -> None:
         _require(
@@ -304,6 +339,14 @@ class RefreshState:
                 and self.committed is None and self.revision > 0
             ),
             "Initial predecessor is only valid before the first commit",
+        )
+        _require(
+            self.automatic_authorization is None
+            or (
+                isinstance(self.automatic_authorization, AutomaticAuthorization)
+                and self.revision > 0
+            ),
+            "Invalid durable automatic authorization",
         )
         owner = self.execution_owner
         if owner is not None:
@@ -439,6 +482,11 @@ def state_to_dict(state: RefreshState) -> dict:
             "candidate_id": owner.candidate_id,
             "execution": _execution_to_dict(owner.execution),
         }
+    if state.automatic_authorization is not None:
+        record["schema_version"] = 4
+        record.setdefault("initial_predecessor", None)
+        record.setdefault("execution_owner", None)
+        record["automatic_authorization"] = asdict(state.automatic_authorization)
     return record
 
 
@@ -447,14 +495,16 @@ def state_from_dict(value: object) -> RefreshState:
     try:
         fields = {"schema_version", "revision", "committed", "pending"}
         version = value.get("schema_version") if type(value) is dict else None
-        _require(type(version) is int and version in (1, 2, 3), "Unsupported refresh state schema")
-        if version in (2, 3):
+        _require(type(version) is int and version in (1, 2, 3, 4), "Unsupported refresh state schema")
+        if version in (2, 3, 4):
             fields.add("initial_predecessor")
         owner = None
-        if version == 3:
+        if version in (3, 4):
             fields.add("execution_owner")
+        if version == 4:
+            fields.add("automatic_authorization")
         record = _object(value, fields)
-        if version == 3:
+        if version in (3, 4) and record["execution_owner"] is not None:
             encoded = _object(record["execution_owner"], {"kind", "candidate_id", "execution"})
             owner = ExecutionOwner(encoded["kind"], encoded["candidate_id"],
                                    _execution_from_dict(encoded["execution"]))
@@ -465,8 +515,17 @@ def state_from_dict(value: object) -> RefreshState:
             pending=_record_from_dict(record["pending"], committed=False)
             if record["pending"] is not None else None,
             initial_predecessor=DeliveryIdentity.from_active_pointer(record["initial_predecessor"])
-            if version in (2, 3) and record["initial_predecessor"] is not None else None,
+            if version in (2, 3, 4) and record["initial_predecessor"] is not None else None,
             execution_owner=owner,
+            automatic_authorization=(
+                AutomaticAuthorization(
+                    **_object(
+                        record["automatic_authorization"],
+                        set(AutomaticAuthorization.__dataclass_fields__),
+                    )
+                )
+                if version == 4 else None
+            ),
         )
         _require(state_to_dict(state) == record, "Non-canonical refresh state")
         return state

@@ -19,6 +19,7 @@ from typing import Callable, Iterator
 from scripts.raw_revision_contract import RawRevisionReference
 from scripts.refresh_candidate import RefreshCandidate
 from scripts.refresh_state import (
+    AutomaticAuthorization,
     DeliveryIdentity,
     ExecutionBinding,
     ExecutionOwner,
@@ -262,6 +263,30 @@ class RefreshStateStore:
             self._write_locked(updated)
             return updated
 
+    def _record_automatic_authorization(
+        self, *, expected_revision, transition
+    ) -> RefreshState:
+        """Same durable CAS as ownership; trusted pure policy transition only."""
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise RefreshStateError("Invalid expected revision")
+        with self._locked():
+            current = self._read_locked()
+            if current.revision != expected_revision:
+                raise RefreshStateConflict("Stale refresh state revision; reload")
+            receipt = transition(current)
+            if not isinstance(receipt, AutomaticAuthorization):
+                raise RefreshStateError("Expected automatic authorization receipt")
+            self._pending(current, receipt.candidate_id)
+            if receipt == current.automatic_authorization:
+                return current
+            updated = replace(
+                current,
+                revision=current.revision + 1,
+                automatic_authorization=receipt,
+            )
+            self._write_locked(updated)
+            return updated
+
     def acquire_manual(self, execution, *, expected_revision):
         """Reserve a manual DAG run; caller verifies admission preflight first."""
         owner = ExecutionOwner.manual(execution)
@@ -339,6 +364,12 @@ class RefreshStateStore:
                 if pending.execution == binding:
                     return pending
                 raise RefreshStateConflict("Execution identity already bound")
+            receipt = state.automatic_authorization
+            if receipt is not None and receipt.candidate_id == candidate_id:
+                from scripts.refresh_execution import DAG_ID
+
+                if binding != ExecutionBinding(DAG_ID, receipt.run_id):
+                    raise RefreshStateConflict("Automatic authorization reserved another run")
             return replace(pending, execution=binding)
 
         return self._update_pending(expected_revision, transition)
