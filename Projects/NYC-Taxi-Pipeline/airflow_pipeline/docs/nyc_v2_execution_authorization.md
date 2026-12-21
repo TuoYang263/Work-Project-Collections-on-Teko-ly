@@ -240,3 +240,79 @@ bootstrap SQL, Spark export or AWS integration was run in the B3 scratch
 test environment. The offline test suite uses real journal/state transitions,
 reviewed plan-shape fixtures and fake AWS boundaries; run the live acceptance
 only after B4/B5 close the remaining gates.
+
+## B4 — certification, resource cleanup and delivery completion
+
+The daily discovery DAG now has one exclusive-write publication task and an
+`all_done` completion task. The medallion child is still observed by the
+rescheduling sensor; no second scheduler or Airflow REST credentials are
+introduced. A failed upstream task cannot be made green merely because
+cleanup succeeds. The parent DAG timeout is 26 hours to leave room for
+cleanup/delivery; **new paid work still uses the original admission
+deadline (at most 24 hours)**. The DAG remains paused on creation.
+
+The committed watermark still changes only via the existing verified
+delivery/commit/ACK protocol. Normal ordering is:
+
+1. Verify actual successful Gold execution and certify the portable release.
+2. Reconcile and destroy the exact owned temporary Redshift stack.
+3. Verify empty Terraform managed state and cloud resource absence.
+4. Deliver the certified local export over the existing authenticated SSH
+   transport, using the VPS predecessor (not the warehouse predecessor).
+5. Commit the verified identity, acknowledge the VPS reservation, then
+   release Execution Ownership only after durable cleanup evidence and ACK.
+
+Cleanup before delivery deliberately bounds the lifetime of the expensive
+warehouse. Redshift does not have to exist to replay a certified export.
+Keep the local sealed export, S3 release artifacts, raw pins, persistent
+DynamoDB journal, Terraform backend and run evidence; these are not temporary
+stack resources. No S3/DynamoDB delete action is authorized by cleanup.
+
+### Scope and recovery
+
+- The exact 15 managed Terraform resource identities are recorded after
+  successful initial apply, before trust binding or SQL. Only identity
+  fields are stored, not raw Terraform state or credentials. A successful
+  saved-plan apply followed by output/readback failure may retain a
+  recoverable inventory. A failed or ambiguous initial apply, including a
+  stale plan, is not permission to adopt newly observed resources.
+- Cleanup uses the same fixed account, region, reviewed module and backend
+  with locking. It accepts a saved destroy plan only when every remaining
+  managed address and identity matches the recorded inventory and all
+  managed actions are deletes. Unknown/drifting resources, replacements,
+  imports, extra infrastructure and state changes stop the operation.
+- Ordinary publication failure with known owned resources can be cleaned
+  after the original process has stopped and the workgroup has no active
+  SQL from either runtime or deploy role. A process-group termination
+  ambiguity or hard host failure before certification/stopped evidence
+  blocks destructive recovery; no blind destroy, reset or owner release.
+  A partial state with unknown identities requires operator reconciliation
+  using the existing Terraform runbook. Do not manufacture evidence, remove
+  a state entry, force-unlock, or retry a paid phase to get past the guard.
+- An expired or revoked new-work authorization is not an excuse to leave
+  known owned resources indefinitely. Cleanup has a separate bounded
+  20-minute **stop-only** attempt, guarded by the original receipt, exact
+  current owner, recorded resource identities and existing AWS profiles.
+  It cannot authorize new compute. Persist cleanup intent before apply;
+  persist verified cleanup only after independent state and AWS readback
+  of named, tagged and recorded network resources. An interruption leaves
+  the owner and evidence in place. Next scheduled recovery can retry the
+  remaining exact deletes or verify an already completed destroy.
+- A complete certificate, lost publication response, lost commit/ACK
+  response, or lost final task response is reconciled from the original
+  execution and state. No new ETL, S3 export, warehouse or Redshift SQL
+  starts just to recover delivery. A previously committed candidate never
+  publishes again; the final release CAS checks ACK and cleanup proof.
+  Failure before certification cannot be treated as a successful refresh.
+- The worker must stay online or be recovered; local locks and Airflow
+  trigger rules cannot guarantee cleanup after an abruptly stopped host.
+  B5 must verify renewable credentials, existing restricted role
+  permissions (including Redshift Data API ListStatements for active
+  queries and scoped EC2 readback), the worker/module mount and actual
+  Terraform provider state/plan shape before enabling the live runtime.
+  No IAM policy or live credentials are changed by B4.
+
+The new offline tests use durable local state plus mocked AWS/Terraform/SSH
+boundaries. They do not prove cloud resource creation, actual deletion,
+renewable login, or an end-to-end live refresh. Those remain B5 acceptance
+work and require separate operator authorization.

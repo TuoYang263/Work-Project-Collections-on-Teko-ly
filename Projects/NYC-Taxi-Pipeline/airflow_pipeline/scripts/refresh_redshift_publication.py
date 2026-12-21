@@ -53,6 +53,7 @@ from scripts.run_evidence import (
     DEFAULT_RUN_EVIDENCE_DIR,
     load_durable_run_evidence,
     record_redshift_checkpoint,
+    record_redshift_lifecycle,
 )
 from scripts.serving_cache_contract import validate_certified_release
 from scripts.serving_snapshot_integrity import TABLES
@@ -389,7 +390,14 @@ def run_publication(
         return current
 
     def checkpoint(phase, evidence):
-        record_redshift_checkpoint(run_id, DAG_ID, phase, evidence, directory=directory)
+        if phase == "PARTIAL_INVENTORY":
+            record_redshift_lifecycle(
+                run_id, DAG_ID, "partial_inventory", evidence, directory=directory
+            )
+        else:
+            record_redshift_checkpoint(
+                run_id, DAG_ID, phase, evidence, directory=directory
+            )
 
     gate()
     # Claim before any S3 upload, Spark export, or provision. A duplicate

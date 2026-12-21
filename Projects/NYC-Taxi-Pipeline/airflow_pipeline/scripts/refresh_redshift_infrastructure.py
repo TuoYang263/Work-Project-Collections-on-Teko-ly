@@ -204,6 +204,111 @@ def _absent(call, error_code):
         )
 
 
+def verify_stack_absent(deploy):
+    """Read back named and project-tagged temporary inventory in the fixed VPC."""
+    from scripts.redshift_cloud_integration import API_CONFIG
+
+    redshift = deploy.client("redshift-serverless", config=API_CONFIG)
+    iam = deploy.client("iam", config=API_CONFIG)
+    _absent(
+        lambda: redshift.get_workgroup(workgroupName=WORKGROUP),
+        "ResourceNotFoundException",
+    )
+    _absent(
+        lambda: redshift.get_namespace(namespaceName=NAMESPACE),
+        "ResourceNotFoundException",
+    )
+    _absent(lambda: iam.get_role(RoleName=COPY_ROLE), "NoSuchEntity")
+    # A missing workgroup is not evidence that an interrupted apply left no
+    # network resources. Block on existing project-owned inventory or CIDRs.
+    ec2 = deploy.client("ec2", config=API_CONFIG)
+    for operation, response_key in (
+        ("describe_subnets", "Subnets"),
+        ("describe_route_tables", "RouteTables"),
+        ("describe_security_groups", "SecurityGroups"),
+        ("describe_vpc_endpoints", "VpcEndpoints"),
+    ):
+        for page in ec2.get_paginator(operation).paginate(
+            Filters=[
+                {"Name": "vpc-id", "Values": [VPC]},
+                {"Name": "tag:Project", "Values": ["nyc-v2"]},
+            ]
+        ):
+            require(
+                not page[response_key],
+                "Existing NYC V2 network inventory; reconcile first",
+            )
+    intended = [ipaddress.ip_network(f"172.31.{i}.0/24") for i in range(48, 51)]
+    for page in ec2.get_paginator("describe_subnets").paginate(
+        Filters=[
+            {"Name": "vpc-id", "Values": [VPC]},
+        ]
+    ):
+        for subnet in page["Subnets"]:
+            require(
+                not any(
+                    cidr.overlaps(ipaddress.ip_network(subnet["CidrBlock"]))
+                    for cidr in intended
+                ),
+                "Approved private subnet CIDR already allocated",
+            )
+
+
+IDENTITY_FIELDS = (
+    "id",
+    "arn",
+    "unique_id",
+    "namespace_id",
+    "workgroup_id",
+    "resource_arn",
+)
+
+
+def resource_identity(values):
+    require(type(values) is dict, "Missing Terraform resource values")
+    identity = {key: values[key] for key in IDENTITY_FIELDS if values.get(key)}
+    require(
+        isinstance(identity.get("id"), str)
+        and all(isinstance(value, str) for value in identity.values()),
+        "Missing immutable Terraform resource identity",
+    )
+    return identity
+
+
+def inventory_from_values(values):
+    """Only store identity attributes, never Terraform secrets or full state."""
+    root = (values or {}).get("root_module") or {}
+    require(not root.get("child_modules"), "Unexpected Terraform child module")
+    inventory = {}
+    for resource in root.get("resources", []):
+        if resource["mode"] == "data":
+            continue
+        address = resource["address"]
+        require(
+            resource["mode"] == "managed"
+            and address in ADDRESSES
+            and address not in inventory,
+            "Foreign or duplicate Terraform resource",
+        )
+        inventory[address] = resource_identity(resource["values"])
+    return inventory
+
+
+class UnresolvedTerraformProcess(RuntimeError):
+    """The subprocess group has not been proven to exit."""
+
+
+def _verify_group_exit(pid):
+    from scripts.pipeline_runner import _wait_group_exit
+
+    try:
+        _wait_group_exit(pid)
+    except BaseException as exc:
+        raise UnresolvedTerraformProcess(
+            "Terraform process group not proven stopped"
+        ) from exc
+
+
 class Terraform:
     """Isolate local plan files; preserve remote backend and lock semantics."""
 
@@ -256,18 +361,22 @@ class Terraform:
             stdout, _ = process.communicate(timeout=remaining)
         except BaseException:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait(timeout=10)
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=10)
+                _verify_group_exit(process.pid)
+            except BaseException as exc:
+                raise UnresolvedTerraformProcess(
+                    "Terraform process group not proven stopped"
+                ) from exc
             raise
-        from scripts.pipeline_runner import _wait_group_exit
-
-        _wait_group_exit(process.pid)
+        _verify_group_exit(process.pid)
         require(process.returncode == 0, "Terraform command failed: " + args[0])
         return stdout
 
-    def plan(self, *, bucket, release_id, workgroup_id=None):
+    def variables(self, *, bucket, release_id, workgroup_id=None):
         values = {
             "aws_region": REGION,
             "vpc_id": VPC,
@@ -276,6 +385,14 @@ class Terraform:
             "approved_copy_workgroup_id": workgroup_id,
         }
         (self.path / "approved.tfvars.json").write_text(json.dumps(values))
+
+    def inventory(self):
+        state = json.loads(self.call("show", "-json"))
+        require(type(state) is dict, "Unexpected Terraform state")
+        return inventory_from_values(state.get("values"))
+
+    def plan(self, *, bucket, release_id, workgroup_id=None):
+        self.variables(bucket=bucket, release_id=release_id, workgroup_id=workgroup_id)
         self.call(
             "plan",
             "-input=false",
@@ -348,51 +465,9 @@ def provision(*, runtime, deploy, gate, bucket, release_id, checkpoint, module_p
         "Unexpected deployment role",
     )
     redshift = deploy.client("redshift-serverless", config=API_CONFIG)
-    iam = deploy.client("iam", config=API_CONFIG)
     dynamodb = runtime.client("dynamodb", config=API_CONFIG)
     gate()
-    _absent(
-        lambda: redshift.get_workgroup(workgroupName=WORKGROUP),
-        "ResourceNotFoundException",
-    )
-    _absent(
-        lambda: redshift.get_namespace(namespaceName=NAMESPACE),
-        "ResourceNotFoundException",
-    )
-    _absent(lambda: iam.get_role(RoleName=COPY_ROLE), "NoSuchEntity")
-    # A missing workgroup is not evidence that an interrupted apply left no
-    # network resources. Block on existing project-owned inventory or CIDRs.
-    ec2 = deploy.client("ec2", config=API_CONFIG)
-    for operation, response_key in (
-        ("describe_subnets", "Subnets"),
-        ("describe_route_tables", "RouteTables"),
-        ("describe_security_groups", "SecurityGroups"),
-        ("describe_vpc_endpoints", "VpcEndpoints"),
-    ):
-        for page in ec2.get_paginator(operation).paginate(
-            Filters=[
-                {"Name": "vpc-id", "Values": [VPC]},
-                {"Name": "tag:Project", "Values": ["nyc-v2"]},
-            ]
-        ):
-            require(
-                not page[response_key],
-                "Existing NYC V2 network inventory; reconcile first",
-            )
-    intended = [ipaddress.ip_network(f"172.31.{i}.0/24") for i in range(48, 51)]
-    for page in ec2.get_paginator("describe_subnets").paginate(
-        Filters=[
-            {"Name": "vpc-id", "Values": [VPC]},
-        ]
-    ):
-        for subnet in page["Subnets"]:
-            require(
-                not any(
-                    cidr.overlaps(ipaddress.ip_network(subnet["CidrBlock"]))
-                    for cidr in intended
-                ),
-                "Approved private subnet CIDR already allocated",
-            )
+    verify_stack_absent(deploy)
     gate()
     with TemporaryDirectory(prefix="nyc-v2-terraform-") as directory:
         tf = Terraform(module_path, gate=gate, directory=directory)
@@ -409,13 +484,34 @@ def provision(*, runtime, deploy, gate, bucket, release_id, checkpoint, module_p
                 "plan_sha256": digest,
             },
         )
-        tf.apply(digest)
-        target, output = tf.target()
-        require(
-            output["bucket"] == bucket and output["release_id"] == release_id,
-            "Terraform release output mismatch",
-        )
-        checkpoint("PROVISIONED", asdict(target))
+        applied = False
+        try:
+            tf.apply(digest)
+            applied = True
+            target, output = tf.target()
+            require(
+                output["bucket"] == bucket and output["release_id"] == release_id,
+                "Terraform release output mismatch",
+            )
+            inventory = tf.inventory()
+            require(
+                set(inventory) == ADDRESSES, "Provisioned state inventory incomplete"
+            )
+            checkpoint("PROVISIONED", {**asdict(target), "resources": inventory})
+        except UnresolvedTerraformProcess:
+            raise
+        except Exception:
+            # A returned successful saved-plan apply proves this operation
+            # made the state transition. A failed apply (including a stale
+            # plan) may instead expose another writer's state. Do not adopt
+            # that inventory, even in the original worker.
+            if applied:
+                try:
+                    checkpoint("PARTIAL_INVENTORY", {"resources": tf.inventory()})
+                except Exception:
+                    # Missing evidence blocks automatic deletion.
+                    pass
+            raise
         verify_identity(deploy, DEPLOYMENT_ROLE, target)
         verify_deployment(redshift, dynamodb, target=target)
         workgroup_id = target.workgroup_arn.rsplit("/", 1)[-1]
@@ -429,6 +525,7 @@ def provision(*, runtime, deploy, gate, bucket, release_id, checkpoint, module_p
         tf.apply(digest)
         final, _ = tf.target()
         require(final == target, "Deployment changed during trust binding")
+        require(tf.inventory() == inventory, "Terraform resource identities changed")
         deployment = verify_deployment(redshift, dynamodb, target=target)
         require(deployment["namespace_name"] == NAMESPACE, "Unexpected namespace")
         checkpoint("TRUST_BOUND", {"plan_sha256": digest, "deployment": deployment})

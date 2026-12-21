@@ -521,6 +521,9 @@ def test_provision_persists_intent_before_apply_and_checks_both_plans(monkeypatc
     tf.plan.side_effect = ["digest1", "digest2"]
     tf.apply.side_effect = lambda digest: calls.append(("apply", digest))
     tf.target.return_value = (target, {"release_id": RELEASE, "bucket": BUCKET})
+    tf.inventory.return_value = {
+        address: {"id": address} for address in infra.ADDRESSES
+    }
     monkeypatch.setattr(infra, "Terraform", Mock(return_value=tf))
     result = infra.provision(
         runtime=runtime,
@@ -540,6 +543,24 @@ def test_provision_persists_intent_before_apply_and_checks_both_plans(monkeypatc
         ("checkpoint", "TRUST_BOUND"),
     ]
     assert tf.plan.call_args_list[1].kwargs["workgroup_id"] == UUID
+    # A failed saved-plan apply could be a stale-plan failure. Never adopt
+    # another writer's inventory from that unsuccessful operation.
+    tf.reset_mock()
+    tf.plan.side_effect = ["digest1"]
+    tf.apply.side_effect = RuntimeError("stale saved plan")
+    checkpoint = Mock()
+    with pytest.raises(RuntimeError, match="stale saved plan"):
+        infra.provision(
+            runtime=runtime,
+            deploy=deploy,
+            gate=Mock(),
+            bucket=BUCKET,
+            release_id=RELEASE,
+            checkpoint=checkpoint,
+            module_path="ignored",
+        )
+    assert [call.args[0] for call in checkpoint.call_args_list] == ["PROVISION_INTENT"]
+    tf.inventory.assert_not_called()
     # Pre-existing/unknown resource blocks even a first plan.
     tf.reset_mock()
     redshift.get_workgroup.side_effect = None

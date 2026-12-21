@@ -22,7 +22,7 @@ def test_dag_configuration():
     assert dag.max_active_runs == 1
     assert dag.max_active_tasks == 1
     assert dag.is_paused_upon_creation is True
-    assert dag.dagrun_timeout == timedelta(hours=25)
+    assert dag.dagrun_timeout == timedelta(hours=26)
 
 
 def test_dag_uses_one_scheduler_and_rescheduling_sensor():
@@ -33,6 +33,8 @@ def test_dag_uses_one_scheduler_and_rescheduling_sensor():
         "discover_refresh_candidate",
         "prepare_and_trigger_etl",
         "monitor_etl",
+        "certify_redshift_publication",
+        "complete_refresh",
     }
     task = dag.get_task("discover_refresh_candidate")
     trigger = dag.get_task("prepare_and_trigger_etl")
@@ -45,7 +47,14 @@ def test_dag_uses_one_scheduler_and_rescheduling_sensor():
     assert monitor.pool != WRITE_POOL
     assert monitor.mode == "reschedule"
     assert monitor.timeout == 86400
-    assert not monitor.downstream_task_ids
+    certify = dag.get_task("certify_redshift_publication")
+    complete = dag.get_task("complete_refresh")
+    assert monitor.downstream_task_ids == {"certify_redshift_publication"}
+    assert certify.downstream_task_ids == {"complete_refresh"}
+    assert certify.pool == complete.pool == WRITE_POOL
+    assert certify.retries == complete.retries == 0
+    assert complete.trigger_rule == "all_done"
+    assert not complete.downstream_task_ids
 
 
 @pytest.mark.parametrize(

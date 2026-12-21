@@ -21,6 +21,7 @@ for path in (PROJECT_ROOT / "scripts", PROJECT_ROOT):
 from scripts.refresh_discovery import run_discovery
 from scripts.refresh_state_store import RefreshStateStore
 from scripts.refresh_runtime import prepare_and_trigger, monitor_child
+from scripts.refresh_completion import recovery_request, certify_refresh, finish_refresh
 from scripts.refresh_ownership import WRITE_POOL
 from scripts.refresh_ssh_transport import SSHTransport
 from scripts import get_logger
@@ -57,25 +58,57 @@ def execute_discovery(**context):
 
 
 def execute_automatic_etl(discovery):
-    result = prepare_and_trigger(RefreshStateStore(), discovery)
+    store = RefreshStateStore()
+    result = recovery_request(store, discovery)
+    if result is None:
+        result = prepare_and_trigger(store, discovery)
     logger.info("[REFRESH] %s", result)
     return result
 
 
 def observe_automatic_etl(result):
+    if result["action"] == "RECOVER_PUBLICATION":
+        return True
     return monitor_child(RefreshStateStore(), result)
+
+
+def execute_publication(**context):
+    result = context["ti"].xcom_pull(task_ids="prepare_and_trigger_etl")
+    if result is None:
+        raise RuntimeError("Missing automatic refresh result")
+    return certify_refresh(RefreshStateStore(), result)
+
+
+def execute_completion(**context):
+    ti = context["ti"]
+    dag_run = context["dag_run"]
+    upstream_ok = all(
+        (task := dag_run.get_task_instance(task_id)) is not None
+        and task.state == "success"
+        for task_id in (
+            "discover_refresh_candidate",
+            "prepare_and_trigger_etl",
+            "monitor_etl",
+            "certify_redshift_publication",
+        )
+    )
+    return finish_refresh(
+        RefreshStateStore(),
+        ti.xcom_pull(task_ids="prepare_and_trigger_etl"),
+        upstream_ok=upstream_ok,
+    )
 
 
 with DAG(
     dag_id="nyc_taxi_refresh_discovery",
-    description="Scheduled TLC discovery, safety verification and authorized ETL",
+    description="Scheduled TLC refresh, certification, delivery and cleanup",
     start_date=pendulum.datetime(2024, 1, 1, tz="UTC"),
     schedule_interval="0 6 * * *",
     catchup=False,
     max_active_runs=1,
     max_active_tasks=1,
     is_paused_upon_creation=True,
-    dagrun_timeout=timedelta(hours=25),
+    dagrun_timeout=timedelta(hours=26),
     default_args={
         "owner": "airflow",
         "retries": 0,
@@ -108,4 +141,19 @@ with DAG(
         execution_timeout=timedelta(minutes=2),
     )
 
-    discover >> automatic >> observe
+    certify = PythonOperator(
+        task_id="certify_redshift_publication",
+        python_callable=execute_publication,
+        pool=WRITE_POOL,
+        execution_timeout=timedelta(hours=24),
+    )
+
+    complete = PythonOperator(
+        task_id="complete_refresh",
+        python_callable=execute_completion,
+        trigger_rule="all_done",
+        pool=WRITE_POOL,
+        execution_timeout=timedelta(minutes=50),
+    )
+
+    discover >> automatic >> observe >> certify >> complete

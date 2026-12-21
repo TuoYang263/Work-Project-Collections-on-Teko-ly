@@ -404,3 +404,53 @@ def record_redshift_checkpoint(
             )
         record["redshift_checkpoints"] = {**checkpoints, phase: payload}
         _write_atomic(_record_path(run_id, directory, dag_id=dag_id), record)
+
+
+def record_redshift_lifecycle(
+    run_id, dag_id, field, payload, *, directory=DEFAULT_RUN_EVIDENCE_DIR
+):
+    """Durably record B4 evidence without changing terminal Gold status.
+
+    All fields are append-only and exact replay is idempotent. Cleanup may
+    not overwrite publication or recovery evidence to make a run releasable.
+    """
+    allowed = {
+        "partial_inventory",
+        "publication_closed",
+        "cleanup_intent",
+        "cleanup_verified",
+    }
+    if field not in allowed or type(payload) is not dict:
+        raise ValueError("Invalid Redshift lifecycle evidence")
+    with evidence_write_lock(run_id, directory=directory, blocking=False):
+        record = load_run_evidence(run_id, dag_id=dag_id, directory=directory)
+        checkpoints = record.get("redshift_checkpoints", {})
+        if (
+            record.get("status") != "SUCCEEDED"
+            or type(checkpoints) is not dict
+            or not checkpoints
+            or set(checkpoints) != set(REDSHIFT_PHASES[: len(checkpoints)])
+        ):
+            raise RuntimeError("Missing or invalid publication evidence")
+        lifecycle = record.get("redshift_lifecycle", {})
+        if type(lifecycle) is not dict or set(lifecycle) - allowed:
+            raise RuntimeError("Invalid Redshift lifecycle record")
+        if field in lifecycle:
+            if lifecycle[field] != payload:
+                raise RuntimeError("Conflicting Redshift lifecycle evidence")
+            return
+        if field == "partial_inventory" and (
+            "PROVISION_INTENT" not in checkpoints or "PROVISIONED" in checkpoints
+        ):
+            raise RuntimeError("Partial inventory outside initial apply")
+        if field == "cleanup_intent" and (
+            "PROVISION_INTENT" not in checkpoints
+            or (
+                "CERTIFIED" not in checkpoints and "publication_closed" not in lifecycle
+            )
+        ):
+            raise RuntimeError("Cleanup lacks owned, stopped publication")
+        if field == "cleanup_verified" and lifecycle.get("cleanup_intent") != payload:
+            raise RuntimeError("Cleanup completion does not match intent")
+        record["redshift_lifecycle"] = {**lifecycle, field: payload}
+        _write_atomic(_record_path(run_id, directory, dag_id=dag_id), record)
