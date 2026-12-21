@@ -18,7 +18,11 @@ WORKDIR /opt/airflow
 # Switch to airflow user to install Python packages
 USER airflow
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+# Remove unused optional async AWS SDK from the base image.
+# Its legacy botocore constraint conflicts with the NYC V2 SDK.
+RUN python -m pip uninstall -y aiobotocore \
+    && python -m pip install -r requirements.txt \
+    && python -m pip check
 
 
 USER root

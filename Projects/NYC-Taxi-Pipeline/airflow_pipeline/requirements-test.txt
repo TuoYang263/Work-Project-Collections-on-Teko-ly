@@ -1,0 +1,2 @@
+# Test-only dependencies; not installed in production.
+pytest==9.1.1
