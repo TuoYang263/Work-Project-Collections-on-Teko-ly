@@ -38,57 +38,64 @@ the new run. Ambiguity stops execution; it does not fabricate a receipt.
 ## Historical predecessor and commit
 
 The existing historical cache does not constitute a source watermark.
-Before first candidate reservation, call
-`register_historical_cache(store, cache_root, approved_activation_id=...,
-expected_revision=...)` on its host with a verified operator-approved ID.
-The exact actual cached identity is checked under its publish lock. Schema V2
-represents this optional initial predecessor; schema V1 remains readable and
-is used when the predecessor is absent, including after the first commit.
-Do not reset or manually edit the state JSON to recover a failure.
+Before first candidate reservation, use the existing authenticated
+`scripts.refresh_ssh_transport observe` and `bind-initial` operator commands.
+Review the complete observed DeliveryIdentity, not just its activation ID.
+The receiver rejects observation while a delivery reservation is held.
+Schema V2 represents the optional initial predecessor; schema V1 remains
+readable and is used when the predecessor is absent, including after the
+first commit. Do not reset or manually edit the state JSON to recover a failure.
 
-Local coordinator functions (same filesystem host as the cache):
+The scheduler and controlled recovery share one delivery path:
 
-1. `prepare_certified_delivery(store, cache_root, source_dir, manifest_bytes,
-   publication, reconciliation, expected_revision=...)` reads finalized
-   execution evidence, compares the R2 manifest's exact Gold release, window
-   and all six Delta version numbers, rebuilds certification, checks the active
-   predecessor, and atomically binds the expected delivery. It does not activate.
-2. The existing `activate_certified_release` may then be called by the authorized
-   delivery operator with the recorded predecessor activation ID (None means
-   genuinely empty). The certified Redshift publication predecessor must match
-   a nonempty VPS cache. A recreated/empty Redshift deployment that differs from
-   an existing VPS predecessor must be reconciled, not bypassed.
-3. `recover_and_commit(store, cache_root, manifest_bytes=...,
-   publication=..., reconciliation=...)` reads actual active cache files,
-   checks the same execution lineage and certified identity, and commits
-   only if all evidence matches. This holds the existing cache publication
-   lock through the state CAS. It synchronizes the cache directory before
-   acknowledging a possibly interrupted activation. The committed watermark
-   advances once; if the old cache remains active, the decision is retry
-   delivery; unknown/corrupt cache or missing evidence stops; an already
-   committed active release returns IDLE.
+1. `SSHTransport.deliver` delegates to `refresh_remote_publisher.deliver_candidate`.
+   It checks the finalized execution evidence, exact Gold release, logical
+   window, all six Delta versions and certification; then CAS-binds the
+   expected delivery before activation.
+2. The authenticated receiver calls `publish_remote_bound`. It validates the
+   full VPS predecessor separately from the Redshift publication predecessor.
+   A new empty temporary warehouse does not imply an empty VPS cache.
+   A durable reservation excludes competing activation and rollback while
+   certification, activation and verified readback complete.
+3. `commit_and_acknowledge_delivery` commits the exact independently verified
+   delivery using state CAS and acknowledges that same cache reservation.
+   The receiver releases the reservation only after verifying the committed
+   identity and actual active cache. Retry of an already committed candidate
+   acknowledges only; it does not restage or republish. Missing or corrupt
+   evidence or an unexpected identity stops execution.
+4. `release_completed_refresh` reconciles acknowledgment and owned-resource
+   cleanup before releasing Execution Ownership. The watermark does not
+   roll back when acknowledgment is lost.
+
+Manual observation, historical adoption and exact-candidate delivery/recovery
+remain available through the existing authenticated SSH CLI; they do not
+provide a second publication protocol or bypass execution authorization.
+The old local-only coordinator and separate raw-preparation/REST-trigger
+operator entry points are retired. Automatic admission and child triggering
+belong to `refresh_runtime.prepare_and_trigger`, with the existing policy,
+identity, remote-pin and exact-child checks.
 
 All actors must cooperate with the same stable state/cache locks. Controlled
 run records and certificate artifacts are trusted operator-owned files, not
 publicly writable or cryptographically signed attestations. No automatic
-retry after an unknown outcome. Do not remove lock files. On cross-host
-deployment, package B must supply an authenticated transport and exclude
-concurrent activation/rollback through the commit boundary. This local
-coordinator does not claim distributed atomicity between VPS and WSL. In
-particular, local shared filesystem flock and fsync behavior must be checked
-in the real worker deployment.
+retry after an unknown outcome without exact reconciliation. Do not remove
+lock files or reservations manually. The authenticated transport and durable
+reservation bridge the state and cache hosts; this is not distributed atomic
+commit. Host-level flock and fsync behavior still require deployment evidence.
 
 ## Tests and review
 
-The new tests cover cross-year windows, exact reservation, pinned Bronze
-inputs, successful receipt requirement, incorrect Gold versions, missing
-lineage, explicit failed-run retry, actual local certified cache readback,
-historical baseline, corruption, interruption during commit, concurrent CAS
-and publication lock exclusion. Reconciliation reports and cached file
-payloads in the coordinator tests are synthetic; the certification and local
-filesystem operations are real. No live Spark, S3, Redshift or VPS execution
-is claimed. Pure cache certification no longer imports the AWS SDK just for
-the namespace ARN pattern; the original journal still exposes the same pattern.
+The tests cover cross-year windows, exact reservation, pinned Bronze inputs,
+successful receipt requirement, incorrect Gold versions, missing lineage,
+explicit failed-run retry, serialized SSH delivery, verified cache readback,
+historical baseline, corruption, interruption during commit, concurrent CAS,
+publication lock exclusion and acknowledgment replay. Reconciliation reports
+and cached file payloads in the delivery integration tests are synthetic;
+serialization, certification, reservation and local filesystem operations
+are real. The SSH subprocess is replaced with an in-process receiver.
+No live Spark, S3, Redshift or VPS execution is claimed. Pure cache certification
+no longer imports the AWS SDK just for the namespace ARN pattern; the original
+journal still exposes the same pattern.
 The standalone Airflow smoke topology was updated from the obsolete BigQuery
 route to actual raw ingestion and Gold publication. Execute the targeted tests in the existing WSL environment,
 including Airflow integration tests:
@@ -96,7 +103,7 @@ including Airflow integration tests:
 ```bash
 python -m pytest -q \
   tests/test_refresh_execution.py \
-  tests/test_refresh_coordinator.py \
+  tests/test_refresh_delivery_integration.py \
   tests/test_refresh_dag_integration.py \
   tests/test_refresh_state.py \
   tests/test_refresh_commit.py \

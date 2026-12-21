@@ -229,8 +229,8 @@ def prepare_and_trigger(
         conf=conf,
         automatic_check=gate,
     )
-    # Reuse the same verification as the controlled operator and the verified
-    # AWS Session, never a mutable S3 latest-object lookup.
+    # Use the shared exact-version pin verifier and the verified AWS Session,
+    # never a mutable S3 latest-object lookup.
     client = aws.client("s3", region_name=auth.REGION)
     try:
         verify_remote_pins(client, pending, raw_bucket)

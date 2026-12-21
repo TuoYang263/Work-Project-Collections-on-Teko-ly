@@ -193,6 +193,7 @@ def test_gate_rechecked_after_remote_pins_before_trigger(
             directory=tmp_path / "ev",
         )
     trigger.assert_not_called()
+    aws[2].close.assert_called_once()
     assert store.load() == before
 
 
