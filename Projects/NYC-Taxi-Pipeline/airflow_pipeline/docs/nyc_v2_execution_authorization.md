@@ -155,3 +155,88 @@ worker/resource reconciliation; no new retry allowance is installed here.
 Apply this code while no automatic ETL is active; existing B2.3 terminal
 lineage remains readable without stage receipts. No policy, volume, IAM,
 Terraform, or serving deployment change is required for offline tests.
+
+## B3 — guarded Redshift infrastructure and certified publication
+
+This package implements the offline B3 adapter, not unattended release
+acceptance. The existing discovery DAG remains unchanged until B4 wires an
+all-outcomes cleanup path. `run_publication` defaults to
+`cleanup_ready=False`; changing environment settings alone does not connect it
+to the scheduler. Do not manually set that argument to bypass missing cleanup.
+
+### Sequence and ownership
+
+- A no-change/skip result returns before any AWS session or state mutation.
+  For new work use the exact owned, automatically admitted, successful
+  medallion child and its durable actual lineage; revalidate the original
+  policy, receipt and deadline at subsequent side-effect boundaries.
+- Extend the existing V2 run evidence (not the watermark, not a separate
+  control store) with ordered `redshift_checkpoints`. A single STARTED
+  claim precedes export/staging. Verify the Gold active manifest against
+  the exact release, six Delta versions, table paths and logical window.
+  Reuse a sealed local export if it matches; never overwrite incomplete
+  export files or conflicting immutable S3 objects.
+- Stage and verify the exact S3 release/manifest/COPY plan before starting
+  Redshift. Retain the existing source-validation byte limits. The plan
+  digest is computed from the independently pinned sealed release, then
+  checked against the S3 readback by the original verifier.
+- Use only the reviewed Frankfurt Terraform module at `6f24cae`, its
+  provider lockfile, existing backend and state lock. Local copies and saved
+  plans are isolated in a temporary directory, not committed. The source
+  and deploy identities must match the existing account; the original
+  `nyc-v2` and `nyc-v2-deploy` profile contracts are retained. The module
+  content hashes protect the reviewed scope: an intentional Terraform change
+  requires updating the plan validator and reviewed hashes together.
+- Block on pre-existing fixed-name Redshift/COPY resources, tagged project
+  network inventory or occupied CIDRs. The fresh plan must have exactly the
+  15 approved creates. Reject imports, replacements, deletions, drift, extra
+  resources, unapproved network/role/bucket/release or capacity changes.
+  Persist PROVISION_INTENT before applying the exact saved plan. Verify the
+  returned ARN identities, usage limit and persistent journal before SQL.
+  Bind the actual workgroup UUID in a second saved plan that changes only
+  COPY role trust; verify deployment again.
+- Verify runtime database identity and the namespace's managed administrator
+  identity; execute only the existing generated bootstrap grants and verify
+  the COPY permission. Use the actual namespace's secret ARN in the Data API,
+  never read or persist the secret value. A dedicated, narrow grant to the
+  deployment role is needed for this operation; it has not been installed
+  or verified by this patch.
+- Reuse the existing DynamoDB SQL journal, load coordinator, reconciliation
+  gate and publication coordinator. Every new Data API statement checks the
+  same authorization deadline; the warehouse predecessor is **None** for
+  this freshly created namespace, not the VPS active cache predecessor.
+  Only PUBLISHED_VERIFIED and portable cache contract validation can write
+  CERTIFIED with the exact manifest JSON, publication and reconciliation.
+- CERTIFIED can be replayed read-only under the exact existing owner and
+  matching durable Gold lineage, including after admission expiry; no S3
+  re-upload, new warehouse or SQL. Any earlier incomplete checkpoint is an
+  unresolved attempt: do not automatically rerun it, reset its state or
+  adopt resources. B4 must reconcile its exact ownership, SQL and Terraform
+  evidence before scoped cleanup or approved recovery. In particular a lost
+  apply/SQL response is not proof of failure or absence.
+
+### Activation and real acceptance
+
+The trusted B4 caller must supply the cleanup interlock; only later set
+`NYC_V2_REDSHIFT_RUNTIME_ENABLED=true` after operator approval. Set
+`NYC_V2_REDSHIFT_MODULE_PATH` to a trusted read-only mount of the reviewed
+`infra/redshift_serverless` module, including its provider lockfile. The
+worker will need Terraform >=1.11 <2 and the existing scoped, renewable
+credential profiles for backend, deployment and runtime. The current patch
+does not install Terraform, mount profiles, change IAM, activate the DAG,
+or run cloud actions. Explicit read-only preflight of the named profiles,
+permissions, current stack inventory and budget is needed before live
+acceptance. B5 must supply genuine renewable credentials, not captured
+interactive tokens. The existing 4/4 RPU and daily 2 RPU-hour deactivate
+limit are not a monetary cap.
+
+B4 owns certified cache delivery, watermark commit, cleanup on all outcomes,
+and interrupted resource reconciliation. B3 does not destroy any resources
+or mutate VPS cache/Watermark. The certification checkpoint keeps the local
+export until downstream delivery and recovery complete. A host shutdown can
+interrupt Terraform, SQL or a process-group supervisor; no guarantee of
+resource absence follows from the timeout. No live Terraform Plan, Apply,
+bootstrap SQL, Spark export or AWS integration was run in the B3 scratch
+test environment. The offline test suite uses real journal/state transitions,
+reviewed plan-shape fixtures and fake AWS boundaries; run the live acceptance
+only after B4/B5 close the remaining gates.

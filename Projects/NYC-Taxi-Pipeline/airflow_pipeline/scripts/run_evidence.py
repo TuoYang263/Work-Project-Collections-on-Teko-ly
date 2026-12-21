@@ -363,3 +363,44 @@ def require_supervised_success(record):
             value != "EXITED_SUCCESS" for value in stages.values()
         ):
             raise RuntimeError("Automatic stage exits are incomplete")
+
+
+# B3 checkpoints extend the existing child journal, not the Gold terminal state.
+REDSHIFT_PHASES = (
+    "STARTED",
+    "STAGED",
+    "PROVISION_INTENT",
+    "PROVISIONED",
+    "TRUST_BOUND",
+    "BOOTSTRAPPED",
+    "RECONCILED",
+    "CERTIFIED",
+)
+
+
+def record_redshift_checkpoint(
+    run_id, dag_id, phase, payload, *, directory=DEFAULT_RUN_EVIDENCE_DIR
+):
+    """Append one ordered, durable checkpoint for the sole publication owner.
+
+    An unfinished checkpoint is not permission to repeat a side effect. Only
+    complete certification can be replayed automatically without new writes.
+    """
+    if phase not in REDSHIFT_PHASES or type(payload) is not dict:
+        raise ValueError("Invalid Redshift checkpoint")
+    with evidence_write_lock(run_id, directory=directory, blocking=False):
+        record = load_run_evidence(run_id, dag_id=dag_id, directory=directory)
+        if record.get("status") != "SUCCEEDED" or not record.get("refresh_lineage"):
+            raise RuntimeError("Certified Gold execution required")
+        checkpoints = record.get("redshift_checkpoints", {})
+        if (
+            type(checkpoints) is not dict
+            or set(checkpoints) != set(REDSHIFT_PHASES[: len(checkpoints)])
+            or len(checkpoints) >= len(REDSHIFT_PHASES)
+            or phase != REDSHIFT_PHASES[len(checkpoints)]
+        ):
+            raise RuntimeError(
+                "Redshift attempt already started or checkpoint unresolved"
+            )
+        record["redshift_checkpoints"] = {**checkpoints, phase: payload}
+        _write_atomic(_record_path(run_id, directory, dag_id=dag_id), record)
