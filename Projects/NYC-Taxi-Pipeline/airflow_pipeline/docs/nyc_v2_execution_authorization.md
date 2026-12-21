@@ -485,6 +485,11 @@ if the project has no .env) together with these Compose files:
 -f docker-compose.nyc-v2-runtime.yaml
 ```
 
+Set `NYC_V2_EMPTY_GCP_DIR` in the external runtime environment to an existing,
+empty Linux directory. The runtime overlay replaces the worker GCP credential
+mount with this read-only directory and clears GOOGLE_APPLICATION_CREDENTIALS.
+Do not apply this overlay to a worker expected to execute legacy BigQuery jobs.
+
 First validate Compose using `config --quiet`; do not print merged
 configuration containing unrelated secrets. Only after verifying mounts and
 idle state, recreate just `airflow-worker` with

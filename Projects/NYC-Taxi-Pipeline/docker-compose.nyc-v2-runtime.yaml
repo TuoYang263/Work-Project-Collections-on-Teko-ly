@@ -26,6 +26,8 @@ services:
         --conf spark.sql.shuffle.partitions=8
         pyspark-shell
 
+      GOOGLE_APPLICATION_CREDENTIALS: ""
+
       # Do not import the manual developer's temporary credentials.
       AWS_ACCESS_KEY_ID: ""
       AWS_SECRET_ACCESS_KEY: ""
@@ -59,6 +61,12 @@ services:
     volumes:
       - *delta-mount
       - *control-mount
+      - type: bind
+        source: ${NYC_V2_EMPTY_GCP_DIR:?Specify an empty credential directory}
+        target: /opt/airflow/creds
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${NYC_V2_RUNTIME_DIR:?Absolute Linux path outside repository}
         target: /run/nyc-v2

@@ -254,7 +254,15 @@ def test_runtime_overlay_preserves_existing_volumes_and_worker_only_credentials(
     assert {mount["target"] for mount in binds} == {
         "/run/nyc-v2",
         "/opt/nyc-v2/infra/redshift_serverless",
+        "/opt/airflow/creds",
     }
+    assert worker["environment"]["GOOGLE_APPLICATION_CREDENTIALS"] == ""
+    isolation = next(
+        mount for mount in binds if mount["target"] == "/opt/airflow/creds"
+    )
+    assert isolation["source"].startswith("${NYC_V2_EMPTY_GCP_DIR:?")
+    assert isolation["read_only"] is True
+    assert isolation["bind"]["create_host_path"] is False
     assert all(
         mount["read_only"] and not mount["bind"]["create_host_path"] for mount in binds
     )

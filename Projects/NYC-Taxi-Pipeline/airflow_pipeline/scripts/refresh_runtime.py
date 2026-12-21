@@ -21,7 +21,7 @@ from scripts.refresh_execution import (
 )
 from scripts.refresh_state import ExecutionBinding, ExecutionOwner, RefreshStateError
 from scripts.refresh_state_store import RefreshStateConflict
-from scripts.refresh_trigger_operator import verify_remote_pins
+from scripts.refresh_remote_pins import verify_remote_pins
 from scripts.run_evidence import (
     DEFAULT_RUN_EVIDENCE_DIR,
     load_run_evidence,
