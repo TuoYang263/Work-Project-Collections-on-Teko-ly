@@ -316,3 +316,216 @@ The new offline tests use durable local state plus mocked AWS/Terraform/SSH
 boundaries. They do not prove cloud resource creation, actual deletion,
 renewable login, or an end-to-end live refresh. Those remain B5 acceptance
 work and require separate operator authorization.
+
+## B5 — reproducible worker and external workload identity preparation
+
+**Scope:** runtime preparation only, not a declaration of live acceptance.
+The new runtime Compose overlay replaces `docker-compose.nyc-v2-dev.yaml`
+and any temporary AWS/session or Delta overrides. The existing base and
+override files, Celery worker, scheduler, initialized external
+`nyc-v2-control` and `nyc-v2-delta` volumes are reused. The development
+overlay remains available for deliberately manual operations. Do not layer
+the two modes together. Do not run `compose down -v` or initialize missing
+state. Inspect actual mounts before changing the worker.
+
+The existing Airflow 2.8.1/Python 3.11 image adds OpenSSH and Terraform
+1.14.6 from the official checksummed release. The provider version and
+Terraform module are unchanged. Updating the worker image or application
+does not run a DAG, provision Redshift or refresh data. Real Docker build
+and import are separate validation on the execution host.
+
+### Identity contract (outside AWS)
+
+A dedicated operator-owned Linux directory outside the repository is
+mounted read-only on the worker at `/run/nyc-v2`. No keys, certificate
+private keys, STS session tokens, SSH agent socket or credential-bearing
+profile files are copied into an image or committed. Do not mount the
+developer's whole `~/.aws` or export their static/temporary keys into the
+runtime. The directory must be on a Linux filesystem supporting permissions.
+Use the actual worker UID/GID, not an assumed host UID; configuration and
+private key files must be readable by the worker but not by group/other.
+
+Expected layout:
+
+```text
+runtime/
+  refresh_policy.json     # explicit policy; initially enabled=false
+  aws/
+    config                # role and approved credential-process config (0600)
+    empty_credentials     # empty regular file (0600)
+    bin/                  # trusted executable credential helper, if applicable
+    identity/             # workload certificate/key, if applicable
+  ssh/
+    known_hosts           # independently verified server key, no trust-on-first-use
+    id_ed25519            # dedicated restricted delivery key (0600)
+```
+
+Profile names are part of the existing B3 Terraform contract. Use an approved
+renewable external credential provider as `nyc-v2`; this profile must
+represent a **separate scoped source role**, not the developer/Admin or one
+of the deployment/runtime roles. The source role has only the required
+backend operations and permission to assume the exact existing two roles.
+It does not itself need Redshift provisioning or ETL permissions. Provider
+assume_role in Terraform already selects `NYCV2TerraformDeployRole`.
+
+Illustrative AWS config (substitute the actual approved helper and arguments;
+these are not a real credential configuration):
+
+```ini
+[profile nyc-v2]
+region = eu-central-1
+credential_process = /run/nyc-v2/aws/bin/APPROVED_HELPER APPROVED_ARGUMENTS
+
+[profile nyc-v2-runtime]
+region = eu-central-1
+source_profile = nyc-v2
+role_arn = arn:aws:iam::438336772967:role/NYCV2RuntimeRole
+role_session_name = nyc-v2-runtime
+duration_seconds = 3600
+
+[profile nyc-v2-deploy]
+region = eu-central-1
+source_profile = nyc-v2
+role_arn = arn:aws:iam::438336772967:role/NYCV2TerraformDeployRole
+role_session_name = nyc-v2-deploy
+duration_seconds = 3600
+```
+
+The provider must actually return renewable temporary sessions with an
+expiration, without an interactive login at each refresh. An ordinary
+human SSO session or a cached STS token does not meet that requirement.
+For WSL/Hetzner outside AWS, evaluate existing approved workload identity
+first. IAM Roles Anywhere with an external, operator-controlled CA is a
+candidate if no existing provider suffices; AWS Private CA is not required.
+Any CA/trust-anchor/profile/role creation or IAM trust modification needs
+a separate reviewed decision. Do not keep a root CA private key in the
+worker or create standing administrator credentials. Certificate renewal,
+revocation and host identity protection must be included in the decision.
+The source role name is explicitly supplied as `NYC_V2_SOURCE_ROLE`;
+the code checks the actual assumed-role identity prior to provisioning
+and cleanup. The runtime and deploy role names are fixed by existing
+R3/R4/B3 contracts. Do not invent policy grants before inspecting the
+actual IAM policies.
+
+In the scope review confirm the source role's backend access to the already
+existing state object and lock file, with lock-file-only deletion; no raw,
+serving release, state object or DynamoDB table deletion. Verify the existing
+role grants for raw revision GET/HEAD/list/write as required, staging and
+DynamoDB journal, bootstrap/SQL, temporary resource inventory and exact
+Terraform cleanup, and deny unrelated writes. Review role trust, permission
+boundaries and account/region constraints. Use IAM administrative read-only
+inspection separately from the workload identity, then make any needed
+narrow change only after approval. Role name and STS alone cannot prove
+effective permissions.
+
+### SSH delivery
+
+Use a dedicated noninteractive key restricted on the cache host to the
+existing forced `scripts.refresh_ssh_transport receive` command with
+the operator-approved absolute project directory, interpreter, cache
+root and byte limit. Use an isolated unprivileged delivery account where
+practical; at minimum restrict this key to the fixed command and disable
+shell/PTY/forwarding/agent access. Do not install a general administrator
+key. Verify the server host key fingerprint through the existing trusted
+host-administration channel before populating known_hosts. The automatic
+overlay sets `NYC_V2_DELIVERY_USE_AGENT=false`, so agent access is explicitly
+disabled. The old manual operator transport is unchanged unless explicitly
+configured otherwise. SSH host key verification and the certified receiver's
+reservation/ACK contract remain in force. Install/update the receiver only
+under explicit VPS authorization.
+
+### Operator configuration and worker switch
+
+Use a local Compose environment file outside the repository, containing
+**only** these operator-provided names/paths (not secrets):
+
+```dotenv
+NYC_V2_RUNTIME_DIR=/absolute/linux/path/outside/repository
+NYC_V2_SOURCE_ROLE=REVIEWED_SOURCE_ROLE
+NYC_V2_RAW_BUCKET=approved-raw-bucket
+NYC_V2_SERVING_BUCKET=approved-serving-bucket
+NYC_V2_REDSHIFT_RUNTIME_ENABLED=false
+NYC_V2_DELIVERY_HOST=approved-cache-host
+NYC_V2_DELIVERY_USER=approved-delivery-user
+NYC_V2_DELIVERY_PORT=22
+NYC_V2_DELIVERY_REMOTE_PROJECT=/approved/remote/airflow_pipeline
+NYC_V2_DELIVERY_REMOTE_PYTHON=/approved/remote/venv/bin/python
+NYC_V2_DELIVERY_CACHE_ROOT=/approved/cache
+NYC_V2_DELIVERY_MAX_BYTES=33554432
+NYC_V2_DELIVERY_TIMEOUT=900
+```
+
+Use the **actual** approved buckets and paths; the byte limit defaults to
+B3's existing 32 MiB serving-release limit. Preserve the existing
+`refresh_policy.json` schema and set enabled=false initially, with operator
+approved account, runtime role, exact bucket scope, minimum start interval
+and bounded run timeout. Do not infer the approved timeout or dollar limit
+from an example. The example environment file is not authorization.
+
+First build the image without enabling any runtime configuration. From the
+project root (same Compose project name as the existing Airflow stack):
+
+```bash
+docker compose -p nyc-taxi-pipeline \
+  -f docker-compose.yaml -f docker-compose.override.yaml \
+  build airflow-worker
+```
+
+This is a build only, not a restart or DAG trigger. It downloads dependencies
+but makes no AWS requests. Before the worker switch, check that the refresh
+DAG is paused and no running/queued tasks or unresolved owned resource
+operation will be interrupted; confirm existing named volumes. Do not
+stop other services or use another project name. After operator-approved
+runtime files and the existing project's .env are in place, use
+`--env-file .env --env-file "$RUNTIME_ENV"` (omit the first flag only
+if the project has no .env) together with these Compose files:
+
+```text
+-f docker-compose.yaml -f docker-compose.override.yaml
+-f docker-compose.nyc-v2-runtime.yaml
+```
+
+First validate Compose using `config --quiet`; do not print merged
+configuration containing unrelated secrets. Only after verifying mounts and
+idle state, recreate just `airflow-worker` with
+`up -d --no-deps --force-recreate airflow-worker`. Do not reuse the manual
+credential-injecting overlay or the temporary AWS/delta overlay files.
+Leave automatic admission disabled.
+
+### Acceptance order — no cloud writes until approval
+
+1. Inside the prepared worker run
+   `python -m scripts.refresh_runtime_preflight` (local only; no AWS or SSH).
+   It checks the fixed module hashes, Terraform version, SSH command and
+   private file modes, the exact profile chain, absence of ambient
+   credentials, policy scope and existing durable state.
+2. With explicit operator permission, run
+   `python -m scripts.refresh_runtime_preflight --aws`. This requests only
+   STS identity for the three scoped profiles; it checks actual assumed role
+   and SDK refreshable provider type, not IAM authorization or real renewal.
+   Independently verify real renewal with the selected provider (including
+   certificate or other upstream credential expiry) without user login.
+3. Inspect IAM, Terraform backend lock scope, existing inventory, budget
+   notifications and real SSH readback under separate authorization.
+   Do not treat the application guard as AWS IAM policy or a monetary cap.
+   Do not use a destructive test just to prove a denial.
+4. Only after the agreed live acceptance budget, timeout, role permissions,
+   provider renewal, restricted delivery and recovery state are confirmed,
+   enable the policy and Redshift runtime. Keep the DAG paused until the
+   authorized first controlled trigger. On a changed source, the DAG checks
+   local configuration and all three temporary STS identities BEFORE
+   reserving the candidate. A no-change path never calls this new guard or
+   requests new AWS work. Runtime admission repeats the local guard before
+   any raw ingestion. Existing recovery remains independent of new-work
+   authorization.
+5. Observe the actual child ETL, certified publication, owned temporary
+   resource cleanup, exact VPS readback, Watermark/ACK/owner release and
+   subsequent no-change result. Reconcile failure/interruptions from the
+   actual evidence rather than resetting or rerunning the candidate. A
+   powered-off WSL host cannot provide continuous scheduling or emergency
+   cleanup; hosting the runtime on an always-online worker and verifying
+   credential rotation/host recovery must be addressed before claiming 24/7.
+
+The patch implements B5 prerequisites and guards. The actual provider,
+permissions, external files, worker image build, remote setup, live renewal
+and AWS/VPS acceptance are not verified by offline tests.

@@ -20,6 +20,29 @@ USER airflow
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
+
+USER root
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends openssh-client curl unzip ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+# Pin the binary AND its official release checksum; never curl | shell.
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) sha=364c6ee08b0cb8fcbb28a115aacb2aa48e88abc56c149170bd65c2f75d98ea8d ;; \
+      arm64) sha=190037f64695556ac75965c00da5d85b3663f38553d909e9a51c4490cba4b6c1 ;; \
+      *) echo "Unsupported Terraform architecture" >&2; exit 1 ;; \
+    esac; \
+    zip="/tmp/terraform.zip"; \
+    curl -fsSL --retry 3 "https://releases.hashicorp.com/terraform/1.14.6/terraform_1.14.6_linux_${arch}.zip" -o "$zip"; \
+    echo "$sha  $zip" | sha256sum -c -; \
+    unzip -q "$zip" terraform -d /usr/local/bin; \
+    rm -f "$zip"; \
+    CHECKPOINT_DISABLE=1 terraform version
+
+USER airflow
+
 # Copy project files into image
 COPY dags /opt/airflow/dags
 COPY scripts /opt/airflow/scripts

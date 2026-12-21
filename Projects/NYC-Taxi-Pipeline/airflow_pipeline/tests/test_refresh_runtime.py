@@ -38,6 +38,9 @@ def enabled(monkeypatch, tmp_path, policy, aws, clock):
     monkeypatch.setenv("NYC_V2_REFRESH_POLICY_PATH", str(path))
     monkeypatch.setenv("NYC_V2_RAW_BUCKET", policy.raw_bucket)
     monkeypatch.setenv("NYC_V2_SERVING_BUCKET", policy.serving_bucket)
+    from scripts import refresh_runtime_preflight as preflight
+
+    monkeypatch.setattr(preflight, "validate_runtime_configuration", Mock())
     monkeypatch.setattr(auth, "runtime_aws_session", Mock(return_value=aws[0]))
     monkeypatch.setattr(runtime, "time", SimpleNamespace(time=lambda: clock[0]))
     return path
@@ -797,3 +800,20 @@ def test_locked_repair_rejects_metadata_changed_after_first_inspection(
         ]
         == "RUNNING"
     )
+
+
+def test_runtime_preflight_failure_stops_before_admission(store, enabled, monkeypatch):
+    from scripts import refresh_runtime_preflight as preflight
+
+    gate = Mock(side_effect=RuntimeError("Runtime unavailable"))
+    monkeypatch.setattr(preflight, "validate_runtime_configuration", gate)
+    factory = Mock()
+    monkeypatch.setattr(auth, "runtime_aws_session", factory)
+    before = store.load()
+    with pytest.raises(RuntimeError, match="Runtime unavailable"):
+        runtime.prepare_and_trigger(
+            store, discovery(store), lookup=Mock(return_value=None)
+        )
+    gate.assert_called_once()
+    factory.assert_not_called()
+    assert store.load() == before

@@ -185,6 +185,9 @@ def prepare_and_trigger(
             raise auth.AuthorizationDenied("Automatic authorization revoked")
         return {"action": "SKIP", "reason": "AUTOMATIC_DISABLED"}
 
+    from scripts.refresh_runtime_preflight import validate_runtime_configuration
+
+    validate_runtime_configuration(policy)
     path, raw_bucket, serving_bucket = auth.runtime_scope()
     aws = auth.runtime_aws_session()
     receipt = auth.authorize_automatic_refresh(

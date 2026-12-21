@@ -108,6 +108,11 @@ class TestSSHTransport(unittest.TestCase):
         client = transport.SSHTransport.from_environment(env)
         self.assertEqual(client, self.client)
         self.assertEqual(client.command(), self.client.command())
+        automated = transport.SSHTransport.from_environment(
+            {**env, "NYC_V2_DELIVERY_USE_AGENT": "false"}
+        )
+        self.assertIn("IdentityAgent=none", automated.command())
+        self.assertNotIn("IdentityAgent=SSH_AUTH_SOCK", automated.command())
         for name in env:
             with self.subTest(missing=name):
                 with self.assertRaises(RefreshStateError):

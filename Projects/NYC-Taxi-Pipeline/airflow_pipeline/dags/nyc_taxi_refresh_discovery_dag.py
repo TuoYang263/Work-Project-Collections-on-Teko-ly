@@ -21,6 +21,7 @@ for path in (PROJECT_ROOT / "scripts", PROJECT_ROOT):
 from scripts.refresh_discovery import run_discovery
 from scripts.refresh_state_store import RefreshStateStore
 from scripts.refresh_runtime import prepare_and_trigger, monitor_child
+from scripts.refresh_runtime_preflight import before_new_candidate
 from scripts.refresh_completion import recovery_request, certify_refresh, finish_refresh
 from scripts.refresh_ownership import WRITE_POOL
 from scripts.refresh_ssh_transport import SSHTransport
@@ -43,6 +44,7 @@ def execute_discovery(**context):
             acknowledge=transport.acknowledge,
             observe=transport.observe,
             force_content_verification=force_verification,
+            before_new_candidate=before_new_candidate,
         )
 
     result = {

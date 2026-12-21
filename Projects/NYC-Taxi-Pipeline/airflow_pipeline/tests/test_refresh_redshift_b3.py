@@ -488,8 +488,11 @@ def test_provision_persists_intent_before_apply_and_checks_both_plans(monkeypatc
         "nyc_v2",
     )
     runtime, deploy, source = Mock(), Mock(), Mock()
+    monkeypatch.setenv("NYC_V2_SOURCE_ROLE", "NYCV2RefreshSourceRole")
+    source.region_name = infra.REGION
     source.client.return_value.get_caller_identity.return_value = {
-        "Account": infra.ACCOUNT
+        "Account": infra.ACCOUNT,
+        "Arn": f"arn:aws:sts::{infra.ACCOUNT}:assumed-role/NYCV2RefreshSourceRole/test",
     }
     monkeypatch.setattr(boto3, "Session", Mock(return_value=source))
     sts, redshift, iam, ec2 = Mock(), Mock(), Mock(), Mock()

@@ -1,0 +1,112 @@
+# Opt-in unattended worker settings. Use INSTEAD OF docker-compose.nyc-v2-dev.yaml.
+# Keep the already initialized named control and Delta volumes.
+# All credential material lives outside the repository and is mounted read-only.
+x-control-mount: &control-mount
+  type: volume
+  source: nyc-v2-control
+  target: /opt/airflow/data/control
+  volume:
+    nocopy: true
+
+x-delta-mount: &delta-mount
+  type: volume
+  source: nyc-v2-delta
+  target: /opt/airflow/data/delta
+  volume:
+    nocopy: true
+
+services:
+  airflow-worker:
+    environment:
+      PYTHONPATH: "/opt/airflow"
+      AIRFLOW__CELERY__WORKER_CONCURRENCY: "1"
+      PYSPARK_SUBMIT_ARGS: >-
+        --master local[2]
+        --driver-memory 2g
+        --conf spark.sql.shuffle.partitions=8
+        pyspark-shell
+
+      # Do not import the manual developer's temporary credentials.
+      AWS_ACCESS_KEY_ID: ""
+      AWS_SECRET_ACCESS_KEY: ""
+      AWS_SESSION_TOKEN: ""
+      AWS_SECURITY_TOKEN: ""
+      AWS_PROFILE: nyc-v2-runtime
+      AWS_DEFAULT_PROFILE: nyc-v2-runtime
+      AWS_REGION: eu-central-1
+      AWS_DEFAULT_REGION: eu-central-1
+      AWS_CONFIG_FILE: /run/nyc-v2/aws/config
+      AWS_SHARED_CREDENTIALS_FILE: /run/nyc-v2/aws/empty_credentials
+      AWS_EC2_METADATA_DISABLED: "true"
+      NYC_V2_SOURCE_ROLE: ${NYC_V2_SOURCE_ROLE:?Specify reviewed workload source role}
+      NYC_V2_RAW_BUCKET: ${NYC_V2_RAW_BUCKET:?Required}
+      NYC_V2_SERVING_BUCKET: ${NYC_V2_SERVING_BUCKET:?Required}
+      NYC_V2_REFRESH_POLICY_PATH: /run/nyc-v2/refresh_policy.json
+      NYC_V2_REDSHIFT_RUNTIME_ENABLED: ${NYC_V2_REDSHIFT_RUNTIME_ENABLED:-false}
+      NYC_V2_REDSHIFT_MODULE_PATH: /opt/nyc-v2/infra/redshift_serverless
+
+      NYC_V2_DELIVERY_HOST: ${NYC_V2_DELIVERY_HOST:?Required}
+      NYC_V2_DELIVERY_USER: ${NYC_V2_DELIVERY_USER:?Required}
+      NYC_V2_DELIVERY_PORT: ${NYC_V2_DELIVERY_PORT:-22}
+      NYC_V2_DELIVERY_KNOWN_HOSTS: /run/nyc-v2/ssh/known_hosts
+      NYC_V2_DELIVERY_IDENTITY_FILE: /run/nyc-v2/ssh/id_ed25519
+      NYC_V2_DELIVERY_REMOTE_PROJECT: ${NYC_V2_DELIVERY_REMOTE_PROJECT:?Required}
+      NYC_V2_DELIVERY_REMOTE_PYTHON: ${NYC_V2_DELIVERY_REMOTE_PYTHON:?Required}
+      NYC_V2_DELIVERY_CACHE_ROOT: ${NYC_V2_DELIVERY_CACHE_ROOT:?Required}
+      NYC_V2_DELIVERY_MAX_BYTES: ${NYC_V2_DELIVERY_MAX_BYTES:-33554432}
+      NYC_V2_DELIVERY_USE_AGENT: "false"
+      NYC_V2_DELIVERY_TIMEOUT: ${NYC_V2_DELIVERY_TIMEOUT:-900}
+    volumes:
+      - *delta-mount
+      - *control-mount
+      - type: bind
+        source: ${NYC_V2_RUNTIME_DIR:?Absolute Linux path outside repository}
+        target: /run/nyc-v2
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infra/redshift_serverless
+        target: /opt/nyc-v2/infra/redshift_serverless
+        read_only: true
+        bind:
+          create_host_path: false
+
+  airflow-scheduler:
+    volumes:
+      - *delta-mount
+      - *control-mount
+
+  airflow-dag-processor:
+    volumes:
+      - *delta-mount
+      - *control-mount
+
+  airflow-cli:
+    volumes:
+      - *delta-mount
+      - *control-mount
+
+  airflow-apiserver:
+    volumes:
+      - *control-mount
+
+  airflow-triggerer:
+    volumes:
+      - *control-mount
+
+  airflow-init:
+    volumes:
+      - *control-mount
+
+  flower:
+    volumes:
+      - *control-mount
+
+volumes:
+  nyc-v2-control:
+    name: nyc-v2-control
+    external: true
+  nyc-v2-delta:
+    name: nyc-v2-delta
+    external: true

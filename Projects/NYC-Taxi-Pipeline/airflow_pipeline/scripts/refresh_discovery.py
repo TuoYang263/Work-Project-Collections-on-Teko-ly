@@ -42,6 +42,7 @@ def run_discovery(
     staging_directory: Path | None = None,
     acknowledge=None,
     observe=None,
+    before_new_candidate=None,
 ) -> DiscoveryOutcome:
     """Verify the idle delivery baseline before reserving a new candidate.
 
@@ -150,6 +151,9 @@ def run_discovery(
             None,
             latest.revision,
         )
+
+    if before_new_candidate is not None:
+        before_new_candidate()
 
     updated = store.begin_candidate(
         candidate,

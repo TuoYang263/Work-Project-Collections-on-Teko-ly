@@ -19,6 +19,7 @@ from scripts.refresh_redshift_infrastructure import (
     WORKGROUP,
     Terraform,
     inventory_from_values,
+    configured_source_role,
     resource_identity,
     require,
     verify_stack_absent,
@@ -282,7 +283,7 @@ def cleanup_stack(store, state, record, *, directory):
     require(module_path, "Trusted Terraform module mount required for cleanup")
     source = boto3.Session(profile_name="nyc-v2", region_name=REGION)
     deploy = boto3.Session(profile_name="nyc-v2-deploy", region_name=REGION)
-    _identity(source)
+    _identity(source, configured_source_role())
     _identity(deploy, DEPLOYMENT_ROLE)
     with TemporaryDirectory(prefix="nyc-v2-cleanup-") as working:
         tf = Terraform(module_path, gate=gate, directory=working)

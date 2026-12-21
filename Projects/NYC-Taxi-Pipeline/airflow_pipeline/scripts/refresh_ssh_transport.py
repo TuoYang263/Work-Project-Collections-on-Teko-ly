@@ -226,6 +226,7 @@ class SSHTransport:
     max_bytes: int
     port: int = 22
     timeout: int = 900
+    use_agent: bool = True
 
     @classmethod
     def from_environment(cls, environment=None):
@@ -254,6 +255,8 @@ class SSHTransport:
         port = positive_integer("PORT", "22")
         _require(port <= 65535, f"Invalid {prefix}PORT")
 
+        use_agent = env.get(prefix + "USE_AGENT", "true")
+        _require(use_agent in ("true", "false"), "Invalid SSH use-agent setting")
         return cls(
             host=required("HOST"),
             user=required("USER"),
@@ -265,6 +268,7 @@ class SSHTransport:
             max_bytes=positive_integer("MAX_BYTES"),
             port=port,
             timeout=positive_integer("TIMEOUT", "900"),
+            use_agent=use_agent == "true",
         )
 
     def command(self):
@@ -281,6 +285,7 @@ class SSHTransport:
         )
         _require(type(self.port) is int and 0 < self.port <= 65535, "Invalid SSH port")
         _require(type(self.timeout) is int and self.timeout > 0, "Invalid SSH timeout")
+        _require(type(self.use_agent) is bool, "Invalid SSH agent setting")
         _require(
             type(self.max_bytes) is int and self.max_bytes > 0, "Invalid SSH byte limit"
         )
@@ -337,7 +342,7 @@ class SSHTransport:
             "-o",
             "IdentitiesOnly=yes",
             "-o",
-            "IdentityAgent=SSH_AUTH_SOCK",
+            "IdentityAgent=SSH_AUTH_SOCK" if self.use_agent else "IdentityAgent=none",
             "-o",
             "ClearAllForwardings=yes",
             "-o",

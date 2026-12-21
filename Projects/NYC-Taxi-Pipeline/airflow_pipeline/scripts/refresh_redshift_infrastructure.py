@@ -71,6 +71,34 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def configured_source_role():
+    """The backend/role broker is a separately approved workload role."""
+    from scripts.redshift_cloud_integration import DEPLOYMENT_ROLE, RUNTIME_ROLE
+
+    role = os.getenv("NYC_V2_SOURCE_ROLE", "")
+    require(
+        re.fullmatch(r"[A-Za-z0-9_+=,.@-]{1,64}", role)
+        and role not in {DEPLOYMENT_ROLE, RUNTIME_ROLE},
+        "Missing or invalid approved AWS source role",
+    )
+    return role
+
+
+def verify_source_identity(session):
+    from scripts.redshift_cloud_integration import API_CONFIG
+
+    role = configured_source_role()
+    identity = session.client("sts", config=API_CONFIG).get_caller_identity()
+    require(
+        session.region_name == REGION
+        and identity["Account"] == ACCOUNT
+        and identity.get("Arn", "").startswith(
+            f"arn:aws:sts::{ACCOUNT}:assumed-role/{role}/"
+        ),
+        "Unexpected Terraform source workload role",
+    )
+
+
 def verify_plan(plan, *, bucket, release_id, workgroup_id=None):
     """Accept only the existing 15-resource creation or exact COPY trust update."""
     require(
@@ -451,11 +479,7 @@ def provision(*, runtime, deploy, gate, bucket, release_id, checkpoint, module_p
     import boto3
 
     source = boto3.Session(profile_name="nyc-v2", region_name=REGION)
-    require(
-        source.client("sts", config=API_CONFIG).get_caller_identity()["Account"]
-        == ACCOUNT,
-        "Wrong Terraform source account",
-    )
+    verify_source_identity(source)
     identity = deploy.client("sts", config=API_CONFIG).get_caller_identity()
     require(
         identity["Account"] == ACCOUNT

@@ -277,6 +277,7 @@ def test_destroy_verified_after_expiry_and_replay(setup, monkeypatch, clock):
 
     factory = Mock(return_value=Mock())
     monkeypatch.setattr(boto3, "Session", factory)
+    monkeypatch.setenv("NYC_V2_SOURCE_ROLE", "NYCV2RefreshSourceRole")
     monkeypatch.setattr(cleanup, "_identity", Mock())
     monkeypatch.setattr(cleanup, "_check_quiescence", Mock())
     monkeypatch.setattr(cleanup, "verify_stack_absent", Mock())
@@ -333,6 +334,7 @@ def test_unknown_partial_inventory_blocks_destroy(setup, monkeypatch):
     import boto3
 
     monkeypatch.setattr(boto3, "Session", Mock(return_value=Mock()))
+    monkeypatch.setenv("NYC_V2_SOURCE_ROLE", "NYCV2RefreshSourceRole")
     monkeypatch.setattr(cleanup, "_identity", Mock())
     tf = Mock()
     tf.inventory.return_value = inventory()
