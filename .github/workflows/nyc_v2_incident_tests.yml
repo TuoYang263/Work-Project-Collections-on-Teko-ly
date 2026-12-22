@@ -1,43 +1,188 @@
-name: NYC V2 incident unit tests
+name: NYC V2 CI
 
 on:
   push:
-    branches: [feature/nyc-v2]
+    branches: [feature/nyc-v2, main]
     paths:
-      - 'Projects/NYC-Taxi-Pipeline/airflow_pipeline/scripts/diagnostics/**'
-      - 'Projects/NYC-Taxi-Pipeline/airflow_pipeline/tests/test_incident_*.py'
+      - 'Projects/NYC-Taxi-Pipeline/**'
       - '.github/workflows/nyc_v2_incident_tests.yml'
   pull_request:
     paths:
-      - 'Projects/NYC-Taxi-Pipeline/airflow_pipeline/scripts/diagnostics/**'
-      - 'Projects/NYC-Taxi-Pipeline/airflow_pipeline/tests/test_incident_*.py'
+      - 'Projects/NYC-Taxi-Pipeline/**'
       - '.github/workflows/nyc_v2_incident_tests.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: nyc-v2-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: Projects/NYC-Taxi-Pipeline
+
+env:
+  AWS_EC2_METADATA_DISABLED: 'true'
+  PYTHONDONTWRITEBYTECODE: '1'
+
 jobs:
-  incident-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: Projects/NYC-Taxi-Pipeline
+  airflow:
+    name: Airflow runtime and offline regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          python-version: '3.11'
-      - name: Install test dependency
-        run: python -m pip install --disable-pip-version-check 'pytest==8.3.5'
-      - name: Run offline incident tests
-        env:
-          PYTHONPATH: airflow_pipeline
+          persist-credentials: false
+      - name: Build production candidate
         run: |
-          python -m pytest -q \
-            airflow_pipeline/tests/test_incident_manifest.py \
-            airflow_pipeline/tests/test_incident_capture.py \
-            airflow_pipeline/tests/test_incident_staging.py \
-            airflow_pipeline/tests/test_incident_db_capture.py \
-            airflow_pipeline/tests/test_incident_log_capture.py
+          docker build \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t nyc-ci-airflow:"$GITHUB_SHA" airflow_pipeline
+      - name: Verify runtime dependencies and DAG imports
+        run: |
+          docker run --rm --network none --entrypoint python \
+            nyc-ci-airflow:"$GITHUB_SHA" -m pip check
+          docker run --rm --network none \
+            -e AWS_EC2_METADATA_DISABLED=true \
+            -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
+            --entrypoint python nyc-ci-airflow:"$GITHUB_SHA" -c '
+          from airflow.models import DagBag
+          bag = DagBag(dag_folder="/opt/airflow/dags", include_examples=False)
+          assert not bag.import_errors, bag.import_errors
+          assert {"nyc_taxi_refresh_discovery", "nyc_taxi_medallion_delta"} <= set(bag.dags)
+          print("DAG imports: PASS")
+          '
+      - name: Build disposable test image
+        run: |
+          ctx="$(mktemp -d)"
+          cp airflow_pipeline/requirements-test.txt "$ctx/"
+          docker build --build-arg "BASE=nyc-ci-airflow:$GITHUB_SHA" \
+            -t nyc-ci-airflow-test:"$GITHUB_SHA" -f - "$ctx" <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          COPY requirements-test.txt /tmp/requirements-test.txt
+          RUN python -m pip install --no-cache-dir -r /tmp/requirements-test.txt \
+              && python -m pip check
+          DOCKERFILE
+          rm -rf "$ctx"
+      - name: Run offline control, refresh, incident and Redshift regression
+        run: |
+          docker run --rm --network none \
+            -e AWS_EC2_METADATA_DISABLED=true \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -e PYTHONPATH=/opt/airflow \
+            -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
+            --mount "type=bind,src=$PWD/airflow_pipeline/tests,dst=/opt/airflow/tests,readonly" \
+            --mount "type=bind,src=$PWD/infra/redshift_serverless,dst=/opt/infra/redshift_serverless,readonly" \
+            --mount "type=bind,src=$PWD/docker-compose.nyc-v2-runtime.yaml,dst=/opt/docker-compose.nyc-v2-runtime.yaml,readonly" \
+            --entrypoint bash nyc-ci-airflow-test:"$GITHUB_SHA" -euc '
+            cd /opt/airflow
+            python -m pytest -q -p no:cacheprovider \
+              tests/test_refresh*.py \
+              tests/test_source*.py \
+              tests/test_revision*.py \
+              tests/test_execution_contract*.py \
+              tests/test_rolling_execution_contract.py \
+              tests/test_airflow_raw_ingestion.py \
+              tests/test_raw_ingestion_downloader.py \
+              tests/test_s3_raw*.py \
+              tests/test_run*.py \
+              tests/test_incident*.py \
+              tests/test_diagnostics*.py \
+              tests/test_redshift*.py
+          '
+
+  serving-api:
+    name: Serving API image and cache regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate serving Compose without deployment
+        env:
+          NYC_RUNTIME_UID: '10001'
+          NYC_RUNTIME_GID: '10001'
+          NYC_SERVING_CACHE_ROOT: /tmp/nyc-ci/cache
+          NYC_OPERATIONS_HISTORY_PATH: /tmp/nyc-ci/history.json
+          NYC_OPERATIONS_HISTORY_SHA256: '0000000000000000000000000000000000000000000000000000000000000000'
+        run: docker compose -f docker-compose.serving.yaml config --quiet
+      - name: Build production candidate
+        run: |
+          docker build -f airflow_pipeline/Dockerfile.serving \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t nyc-ci-api:"$GITHUB_SHA" airflow_pipeline
+          docker run --rm --network none nyc-ci-api:"$GITHUB_SHA" python -m pip check
+          docker run --rm --network none nyc-ci-api:"$GITHUB_SHA" python -c \
+            'import os; from scripts.serving_http import create_app; assert os.getuid() != 0'
+      - name: Build disposable test image
+        run: |
+          ctx="$(mktemp -d)"
+          cp airflow_pipeline/requirements-test.txt "$ctx/"
+          docker build --build-arg "BASE=nyc-ci-api:$GITHUB_SHA" \
+            -t nyc-ci-api-test:"$GITHUB_SHA" -f - "$ctx" <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          USER root
+          COPY requirements-test.txt /tmp/requirements-test.txt
+          # TestClient transport and local Parquet fixture writer, not runtime dependencies.
+          RUN python -m pip install --no-cache-dir -r /tmp/requirements-test.txt \
+              'httpx==0.28.1' 'numpy==1.24.4' 'pyarrow==14.0.0' \
+              && python -m pip check
+          USER 10001:10001
+          DOCKERFILE
+          rm -rf "$ctx"
+      - name: Run API and certified cache tests
+        run: |
+          # run_evidence is needed by history-test fixtures, not the serving runtime.
+          docker run --rm --network none \
+            -e AWS_EC2_METADATA_DISABLED=true \
+            --mount "type=bind,src=$PWD/airflow_pipeline/tests,dst=/app/tests,readonly" \
+            --mount "type=bind,src=$PWD/airflow_pipeline/scripts/run_evidence.py,dst=/app/scripts/run_evidence.py,readonly" \
+            --entrypoint bash nyc-ci-api-test:"$GITHUB_SHA" -euc '
+            cd /app
+            python -m pytest -q -p no:cacheprovider tests/test_serving*.py
+          '
+
+  frontend:
+    name: Frontend image and UI regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build production candidate
+        run: |
+          docker build \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t nyc-ci-frontend:"$GITHUB_SHA" streamlit_app/v2
+          docker run --rm --network none nyc-ci-frontend:"$GITHUB_SHA" python -m pip check
+          docker run --rm --network none nyc-ci-frontend:"$GITHUB_SHA" python -c \
+            'import os, playback_data, serving_client; assert os.getuid() != 0'
+      - name: Build disposable test image
+        run: |
+          ctx="$(mktemp -d)"
+          cp airflow_pipeline/requirements-test.txt "$ctx/"
+          docker build --build-arg "BASE=nyc-ci-frontend:$GITHUB_SHA" \
+            -t nyc-ci-frontend-test:"$GITHUB_SHA" -f - "$ctx" <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          USER root
+          COPY requirements-test.txt /tmp/requirements-test.txt
+          RUN python -m pip install --no-cache-dir -r /tmp/requirements-test.txt \
+              && python -m pip check
+          USER 10001:10001
+          DOCKERFILE
+          rm -rf "$ctx"
+      - name: Run all V2 frontend tests
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,src=$PWD/streamlit_app/v2/tests,dst=/app/tests,readonly" \
+            --entrypoint python nyc-ci-frontend-test:"$GITHUB_SHA" \
+            -m pytest -q -p no:cacheprovider tests
