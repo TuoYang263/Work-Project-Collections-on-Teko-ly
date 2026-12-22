@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
       - name: Build production candidate
@@ -101,7 +101,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
       - name: Validate serving Compose without deployment
@@ -124,37 +124,118 @@ jobs:
         run: |
           ctx="$(mktemp -d)"
           cp airflow_pipeline/requirements-test.txt "$ctx/"
+          mkdir "$ctx/scripts"
+          # Certified-delivery fixtures exercise the control plane as well as serving.
+          # Only the disposable test image receives these additional modules.
+          cp airflow_pipeline/scripts/*.py "$ctx/scripts/"
           docker build --build-arg "BASE=nyc-ci-api:$GITHUB_SHA" \
             -t nyc-ci-api-test:"$GITHUB_SHA" -f - "$ctx" <<'DOCKERFILE'
           ARG BASE
           FROM ${BASE}
           USER root
           COPY requirements-test.txt /tmp/requirements-test.txt
-          # TestClient transport and local Parquet fixture writer, not runtime dependencies.
+          # TestClient, local Parquet writer and source-discovery fixture dependencies.
           RUN python -m pip install --no-cache-dir -r /tmp/requirements-test.txt \
-              'httpx==0.28.1' 'numpy==1.24.4' 'pyarrow==14.0.0' \
+              'httpx==0.28.1' 'numpy==1.24.4' 'pyarrow==14.0.0' 'requests==2.31.0' \
               && python -m pip check
+          COPY scripts/ /tmp/ci-scripts/
+          # Preserve the packaged production modules byte-for-byte; supplement only
+          # missing modules for the cross-component certified-delivery test suite.
+          RUN set -eu; \
+              for source in /tmp/ci-scripts/*.py; do \
+                target="/app/scripts/${source##*/}"; \
+                if [ -e "$target" ]; then cmp "$source" "$target"; \
+                else cp "$source" "$target"; fi; \
+              done; \
+              rm -rf /tmp/ci-scripts
           USER 10001:10001
           DOCKERFILE
           rm -rf "$ctx"
       - name: Run API and certified cache tests
         run: |
-          # run_evidence is needed by history-test fixtures, not the serving runtime.
+          cache_dir="$(mktemp -d "$RUNNER_TEMP/nyc-ci-cache.XXXXXX")"
+          # Synthetic cache only; both images run with this fixed non-root UID.
+          sudo chown 10001:10001 "$cache_dir"
+          echo "NYC_CI_CACHE_DIR=$cache_dir" >> "$GITHUB_ENV"
           docker run --rm --network none \
             -e AWS_EC2_METADATA_DISABLED=true \
+            -e NYC_CI_CACHE_OUTPUT=/ci-output \
             --mount "type=bind,src=$PWD/airflow_pipeline/tests,dst=/app/tests,readonly" \
-            --mount "type=bind,src=$PWD/airflow_pipeline/scripts/run_evidence.py,dst=/app/scripts/run_evidence.py,readonly" \
+            --mount "type=bind,src=$cache_dir,dst=/ci-output" \
             --entrypoint bash nyc-ci-api-test:"$GITHUB_SHA" -euc '
             cd /app
-            python -m pytest -q -p no:cacheprovider tests/test_serving*.py
+            python -m pytest -q -p no:cacheprovider \
+              tests/test_serving*.py tests/ci_serving_fixture.py
           '
+      - name: Smoke original read-only serving image against certified cache
+        run: |
+          # No test code, writer modules or test dependencies injected into this image.
+          docker run --rm -i --network none --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            -e NYC_SERVING_CACHE_ROOT=/ci-cache \
+            --mount "type=bind,src=$NYC_CI_CACHE_DIR/cache,dst=/ci-cache,readonly" \
+            --entrypoint python nyc-ci-api:"$GITHUB_SHA" - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+          from urllib.error import URLError
+          from urllib.request import ProxyHandler, build_opener
+
+          pointer_path = Path('/ci-cache/active.json')
+          before = pointer_path.read_bytes()
+          pointer = json.loads(before)
+          assert os.getuid() != 0
+
+          opener = build_opener(ProxyHandler({}))
+
+          def get(path):
+              with opener.open('http://127.0.0.1:8000' + path, timeout=5) as response:
+                  assert response.status == 200
+                  return json.load(response)
+
+          with subprocess.Popen([
+              sys.executable, '-m', 'uvicorn', 'scripts.serving_http:create_app',
+              '--factory', '--host', '127.0.0.1', '--port', '8000',
+          ]) as server:
+              try:
+                  deadline = time.monotonic() + 30
+                  while True:
+                      try:
+                          assert get('/health/live') == {'status': 'alive'}
+                          break
+                      except URLError:
+                          if server.poll() is not None or time.monotonic() >= deadline:
+                              raise
+                          time.sleep(0.5)
+                  assert get('/health/ready') == {'status': 'ready'}
+                  overview = get('/api/v1/overview')
+                  operations = get('/api/v1/operations/summary')
+                  for result in (overview, operations):
+                      assert result['activation_id'] == pointer['activation_id']
+                      assert result['gold_release_id'] == pointer['gold_release_id']
+                      assert result['serving_mode'] == 'CACHED'
+                  assert overview['data'] == {'pickup_trip_count': 30, 'dropoff_trip_count': 30}
+                  assert operations['data']['cache_integrity'] == 'VERIFIED'
+                  assert pointer_path.read_bytes() == before
+                  print('Original serving image, certified cache and HTTP smoke: PASS')
+              finally:
+                  server.terminate()
+                  try:
+                      server.wait(timeout=10)
+                  except subprocess.TimeoutExpired:
+                      server.kill()
+                      server.wait()
+          PY
 
   frontend:
     name: Frontend image and UI regression
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
       - name: Build production candidate

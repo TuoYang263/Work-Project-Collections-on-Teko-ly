@@ -3,7 +3,7 @@ from unittest.mock import Mock
 import pytest
 
 from scripts import revision_aware_s3_ingestion as mod
-from tests.test_revision_aware_s3_ingestion import setup
+from test_revision_aware_s3_ingestion import setup
 
 
 def test_default_prefix(setup):
