@@ -99,7 +99,7 @@ jobs:
           docker run --rm --network none \
             -e AWS_EC2_METADATA_DISABLED=true \
             -e PYTHONDONTWRITEBYTECODE=1 \
-            -e PYTHONPATH=/opt/airflow \
+            -e PYTHONPATH=/opt/airflow:/opt/airflow/scripts \
             -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
             --mount "type=bind,src=$PWD/airflow_pipeline/tests,dst=/opt/airflow/tests,readonly" \
             --mount "type=bind,src=$PWD/infra/redshift_serverless,dst=/opt/infra/redshift_serverless,readonly" \
