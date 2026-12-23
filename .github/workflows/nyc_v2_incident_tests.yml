@@ -4,7 +4,7 @@ run-name: ${{ startsWith(github.ref, 'refs/tags/nyc-v2-deploy-') && format('NYC 
 on:
   push:
     branches: [feature/nyc-v2, main]
-    tags: ['nyc-v2-deploy-*']
+    tags: ['nyc-v2-deploy-*', 'nyc-v2-runtime-*']
     paths:
       - 'Projects/NYC-Taxi-Pipeline/**'
       - '.github/workflows/nyc_v2_incident_tests.yml'
@@ -41,6 +41,27 @@ jobs:
           persist-credentials: false
       - name: Validate controlled release contract offline
         run: python3 -m unittest discover -s release -p 'test_*.py'
+      - name: Validate runtime release contract offline
+        run: python3 -m unittest discover -s cloud-runtime -p 'test_runtime_release.py'
+      - name: Validate cloud Compose with synthetic variables only
+        env:
+          NYC_RUNTIME_IMAGE: example.invalid/runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          NYC_POSTGRES_IMAGE: example.invalid/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          NYC_REDIS_IMAGE: example.invalid/redis@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          NYC_DB_PASSWORD: synthetic
+          NYC_AIRFLOW_FERNET_KEY: synthetic
+          NYC_AIRFLOW_SECRET_KEY: synthetic
+          NYC_V2_C4_INTERVAL_END: '2026-01-01T06:00:00+00:00'
+          NYC_V2_C4_ADMISSION_DEADLINE: '2026-01-01T06:30:00+00:00'
+          NYC_V2_RAW_BUCKET: synthetic-raw
+          NYC_V2_SERVING_BUCKET: synthetic-serving
+          NYC_V2_DELIVERY_HOST: example.invalid
+          NYC_V2_DELIVERY_USER: synthetic
+          NYC_V2_DELIVERY_REMOTE_PROJECT: /synthetic
+          NYC_V2_DELIVERY_REMOTE_PYTHON: /usr/bin/python3
+          NYC_V2_DELIVERY_CACHE_ROOT: /synthetic/cache
+          NYC_RUNTIME_RELEASE_DIR: /synthetic/release
+        run: docker compose -f docker-compose.nyc-v2-cloud.yaml config --quiet
       - name: Build production candidate
         run: |
           docker build \
@@ -83,9 +104,12 @@ jobs:
             --mount "type=bind,src=$PWD/airflow_pipeline/tests,dst=/opt/airflow/tests,readonly" \
             --mount "type=bind,src=$PWD/infra/redshift_serverless,dst=/opt/infra/redshift_serverless,readonly" \
             --mount "type=bind,src=$PWD/docker-compose.nyc-v2-runtime.yaml,dst=/opt/docker-compose.nyc-v2-runtime.yaml,readonly" \
+            --mount "type=bind,src=$PWD/cloud-runtime,dst=/opt/cloud-runtime,readonly" \
+            --mount "type=bind,src=$PWD/docker-compose.nyc-v2-cloud.yaml,dst=/opt/docker-compose.nyc-v2-cloud.yaml,readonly" \
             --entrypoint bash nyc-ci-airflow-test:"$GITHUB_SHA" -euc '
             cd /opt/airflow
             python -m pytest -q -p no:cacheprovider \
+              tests/test_c4_*.py \
               tests/test_refresh*.py \
               tests/test_source*.py \
               tests/test_revision*.py \
@@ -100,7 +124,54 @@ jobs:
               tests/test_redshift*.py
           '
 
+      - name: Export exact tested runtime image for authorized release
+        if: startsWith(github.ref, 'refs/tags/nyc-v2-runtime-')
+        run: docker save "nyc-ci-airflow:$GITHUB_SHA" | gzip -1 > "$RUNNER_TEMP/runtime.tar.gz"
+      - name: Upload tested runtime image
+        if: startsWith(github.ref, 'refs/tags/nyc-v2-runtime-')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: nyc-v2-tested-runtime-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish-runtime:
+    name: Publish owner-authorized tested runtime candidate
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/nyc-v2-runtime-')
+    needs: airflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: nyc-v2-tested-runtime-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nyc-tested-runtime
+      - name: Publish exact tested runtime and verified bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 cloud-runtime/runtime_release.py publish "$RUNNER_TEMP/nyc-tested-runtime/runtime.tar.gz" "$RUNNER_TEMP/runtime-release"
+          python3 cloud-runtime/runtime_release.py verify "$RUNNER_TEMP/runtime-release" "$GITHUB_SHA"
+      - name: Upload immutable candidate bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: nyc-v2-runtime-bundle-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-release/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   serving-api:
+    if: ${{ !startsWith(github.ref, 'refs/tags/nyc-v2-runtime-') }}
     name: Serving API image and cache regression
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -247,6 +318,7 @@ jobs:
           retention-days: 1
 
   frontend:
+    if: ${{ !startsWith(github.ref, 'refs/tags/nyc-v2-runtime-') }}
     name: Frontend image and UI regression
     runs-on: ubuntu-24.04
     timeout-minutes: 20
