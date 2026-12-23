@@ -89,6 +89,12 @@ jobs:
             -t nyc-ci-airflow-test:"$GITHUB_SHA" -f - "$ctx" <<'DOCKERFILE'
           ARG BASE
           FROM ${BASE}
+          USER root
+          RUN apt-get update \
+              && apt-get install -y --no-install-recommends git \
+              && rm -rf /var/lib/apt/lists/*
+          USER airflow
+          RUN git --version
           COPY requirements-test.txt /tmp/requirements-test.txt
           RUN python -m pip install --no-cache-dir -r /tmp/requirements-test.txt \
               && python -m pip check
