@@ -1,8 +1,10 @@
 """Offline release contract tests; never use Docker, network, AWS or a real VPS."""
 import contextlib
+import hashlib
 import io
 import json
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,10 +25,10 @@ TAG = "nyc-v2-deploy-" + COMMIT[:12] + "-" + "b" * 12
 
 def manifest():
     return {
-        "schema_version": 1, "repository": ds.REPOSITORY, "commit": COMMIT,
+        "schema_version": 2, "platform": ds.PLATFORM, "repository": ds.REPOSITORY, "commit": COMMIT,
         "tag": TAG, "run_id": 11, "run_attempt": 1, "deployment_id": 22,
         "compose_sha256": COMPOSE,
-        "images": {name: {"input_sha256": INPUTS[name], "image_id": NEW[name],
+        "images": {name: {"input_sha256": INPUTS[name], "ci_image_id": NEW[name], "config_digest": NEW[name],
                            "ref": ds.REGISTRY + name + "@" + "sha256:" + digit * 64}
                    for name, digit in zip(ds.SERVICES, "cd")},
     }
@@ -48,6 +50,7 @@ class FakeRuntime(ds.Runtime):
         self.activation = "a1"
         self.advance_activation = False
         self.drift_pull = False
+        self.containerd = False
 
     def contract(self):
         pass
@@ -66,9 +69,11 @@ class FakeRuntime(ds.Runtime):
         self.calls.append(("pull", name))
         if self.fail_pull:
             raise ds.ReleaseError("invalid digest")
-        self.refs[entry["ref"]] = entry["image_id"]
+        local_id = entry["ref"].split("@")[1] if self.containerd else entry["config_digest"]
+        self.refs[entry["ref"]] = local_id
         if self.drift_pull:
             self.config_sha256 = "9" * 64
+        return local_id
 
     def backup(self, snapshot):
         refs = {name: "old-" + name for name in ds.SERVICES}
@@ -106,6 +111,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(ds.read_json(self.runtime.state)["commit"], COMMIT)
         self.assertFalse(self.runtime.pending.exists())
 
+    def test_containerd_release_saves_actual_local_ids(self):
+        self.runtime.containerd = True
+        value = manifest()
+        expected = {name: entry["ref"].split("@")[1] for name, entry in value["images"].items()}
+        self.assertEqual(self.deploy(value)["outcome"], "success")
+        self.assertEqual(self.runtime.live, expected)
+        state = ds.read_json(self.runtime.state)
+        for name in ds.SERVICES:
+            self.assertEqual(state["images"][name]["image_id"], expected[name])
+            self.assertEqual(state["images"][name]["config_digest"], NEW[name])
+            self.assertNotIn("image_id", value["images"][name])
+        self.assertEqual(self.deploy(value)["outcome"], "no_change")
+
+    def test_containerd_rollback_restores_exact_old_local_ids(self):
+        self.runtime.containerd = True
+        value = manifest()
+        expected = {name: entry["ref"].split("@")[1] for name, entry in value["images"].items()}
+        self.assertEqual(self.deploy(value, exercise=True)["outcome"], "rolled_back")
+        self.assertIn(("smoke", expected), self.runtime.calls)
+        self.assertEqual(self.runtime.live, OLD)
+        self.assertFalse(self.runtime.state.exists())
+        self.assertFalse(self.runtime.pending.exists())
+
     def test_unchanged_no_pull_or_restart(self):
         self.deploy()
         self.runtime.calls.clear()
@@ -117,7 +145,7 @@ class RuntimeTests(unittest.TestCase):
         self.runtime.calls.clear()
         next_release = manifest()
         next_release["images"]["frontend"]["input_sha256"] = "e" * 64
-        next_release["images"]["frontend"]["image_id"] = "sha256:" + "f" * 64
+        next_release["images"]["frontend"]["config_digest"] = "sha256:" + "f" * 64
         self.assertEqual(self.deploy(next_release)["changed"], ["frontend"])
         self.assertIn(("apply", ("frontend",)), self.runtime.calls)
         self.assertNotIn(("pull", "api"), self.runtime.calls)
@@ -159,7 +187,7 @@ class RuntimeTests(unittest.TestCase):
         previous = ds.read_json(self.runtime.state)
         candidate = manifest()
         candidate["images"]["frontend"]["input_sha256"] = "e" * 64
-        candidate["images"]["frontend"]["image_id"] = "sha256:" + "f" * 64
+        candidate["images"]["frontend"]["config_digest"] = "sha256:" + "f" * 64
         self.assertEqual(self.deploy(candidate, exercise=True)["outcome"], "rolled_back")
         self.assertEqual(ds.read_json(self.runtime.state), previous)
         self.assertEqual(self.runtime.live, NEW)
@@ -198,6 +226,18 @@ class RuntimeTests(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_valid(self):
         self.assertEqual(ds.validate_manifest(manifest())["commit"], COMMIT)
+
+    def test_obsolete_manifest_rejected(self):
+        value = manifest()
+        value["schema_version"] = 1
+        with self.assertRaisesRegex(ds.ReleaseError, "Unsupported release manifest"):
+            ds.validate_manifest(value)
+
+    def test_unverified_config_digest_rejected(self):
+        value = manifest()
+        del value["images"]["api"]["config_digest"]
+        with self.assertRaises(ds.ReleaseError):
+            ds.validate_manifest(value)
 
     def test_mutable_tag_rejected(self):
         v = manifest()

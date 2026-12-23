@@ -10,6 +10,7 @@ import re
 import secrets
 import shlex
 import subprocess
+import tarfile
 import sys
 import tempfile
 import time
@@ -17,7 +18,8 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
 
 from deploy_serving import (REGISTRY, REPOSITORY, SERVICES, SHA, TAG, ID, ReleaseError,
-                            canonical, changed_services, digest, require, validate_manifest)
+                            canonical, changed_services, digest, require, validate_manifest,
+                            PLATFORM, MANIFEST_MEDIA_TYPES, CONFIG_MEDIA_TYPES)
 
 PROJECT = Path(__file__).resolve().parents[1]
 PREFIX = "Projects/NYC-Taxi-Pipeline/"
@@ -159,6 +161,40 @@ def deployment_status(deployment_id, state, message, run_id):
     })
 
 
+def archive_config_digest(archive, local, commit):
+    """Hash the original image-config bytes in the exact tested docker-save archive."""
+    def read_small_file(tar, name):
+        member = tar.getmember(name)
+        require(member.isfile() and 0 < member.size <= 4 * 1024 * 1024,
+                "Invalid tested image archive metadata")
+        with tar.extractfile(member) as stream:
+            return stream.read()
+
+    with tarfile.open(archive, "r:gz") as tar:
+        manifest = json.loads(read_small_file(tar, "manifest.json"))
+        require(isinstance(manifest, list) and len(manifest) == 1
+                and local in (manifest[0].get("RepoTags") or []),
+                "Expected one tested image in archive")
+        config_bytes = read_small_file(tar, manifest[0]["Config"])
+    config = json.loads(config_bytes)
+    require(config.get("os") == "linux" and config.get("architecture") == "amd64",
+            "Tested archive platform mismatch")
+    require((config["config"].get("Labels") or {}).get("org.opencontainers.image.revision") == commit,
+            "Tested archive revision mismatch")
+    return "sha256:" + hashlib.sha256(config_bytes).hexdigest()
+
+
+def verify_registry_config(ref, expected_config):
+    # Inspect the exact pushed digest, never a mutable tag. An OCI index or a
+    # manifest list needs a separate multi-platform selection contract.
+    manifest = json.loads(command(["docker", "buildx", "imagetools", "inspect", "--raw", ref]))
+    require(manifest.get("schemaVersion") == 2 and manifest.get("mediaType") in MANIFEST_MEDIA_TYPES,
+            "Expected one published platform manifest")
+    config = manifest.get("config") or {}
+    require(config.get("mediaType") in CONFIG_MEDIA_TYPES and config.get("digest") == expected_config,
+            "Published manifest config differs from tested image archive")
+
+
 def publish(artifact_dir, manifest_path):
     commit, tag, run_id, attempt = release_identity()
     verify_ci(commit)
@@ -172,18 +208,24 @@ def publish(artifact_dir, manifest_path):
         for name in SERVICES:
             archive = Path(artifact_dir) / f"{name}.tar.gz"
             require(archive.is_file(), f"Missing tested {name} image archive")
-            command(["docker", "load", "--input", str(archive)], timeout=300)
             local = f"nyc-ci-{name}:{commit}"
+            config_digest = archive_config_digest(archive, local, commit)
+            command(["docker", "load", "--input", str(archive)], timeout=300)
             item = json.loads(command(["docker", "image", "inspect", local]))[0]
             require(ID.fullmatch(item["Id"]) and (item["Config"].get("Labels") or {}).get("org.opencontainers.image.revision") == commit,
                     "Tested image revision mismatch")
+            require(item.get("Os") == "linux" and item.get("Architecture") == "amd64",
+                    "Loaded tested image platform mismatch")
             version = f"{REGISTRY}{name}:sha-{commit}-{run_id}-{attempt}"
             command(["docker", "tag", local, version])
             pushed = command(["docker", "push", version], timeout=600)
             matches = re.findall(r"digest: (sha256:[0-9a-f]{64})\b", pushed)
             require(len(set(matches)) == 1, "Registry did not return a unique manifest digest")
-            images[name] = {"input_sha256": inputs[name], "image_id": item["Id"], "ref": f"{REGISTRY}{name}@{matches[-1]}"}
-            print(f"Published tested {name}: {images[name]['ref']}", flush=True)
+            ref = f"{REGISTRY}{name}@{matches[-1]}"
+            verify_registry_config(ref, config_digest)
+            images[name] = {"input_sha256": inputs[name], "ci_image_id": item["Id"],
+                            "config_digest": config_digest, "ref": ref}
+            print(f"Published tested {name}: {ref}; verified config {config_digest}", flush=True)
     finally:
         subprocess.run(["docker", "logout", "ghcr.io"], text=True, capture_output=True)
     record = api("deployments", {"ref": commit, "task": "deploy:nyc-v2-serving", "auto_merge": False,
@@ -192,7 +234,7 @@ def publish(artifact_dir, manifest_path):
                "payload": {"tag": tag, "run_id": run_id, "run_attempt": attempt}})
     deployment_id = record["id"]
     require(record["sha"] == commit and type(deployment_id) is int, "Deployment record mismatch")
-    manifest = validate_manifest({"schema_version": 1, "repository": REPOSITORY, "commit": commit,
+    manifest = validate_manifest({"schema_version": 2, "platform": PLATFORM, "repository": REPOSITORY, "commit": commit,
         "tag": tag, "run_id": run_id, "run_attempt": attempt, "deployment_id": deployment_id,
         "compose_sha256": compose_hash(commit), "images": images})
     deployment_status(deployment_id, "pending", "Tested images published; awaiting authorized operator deployment", run_id)

@@ -1,4 +1,4 @@
-# NYC V2 — C2.2/C2.3 controlled serving release
+# NYC V2 — C2.2–C2.4 controlled serving release
 
 ## Boundary
 
@@ -108,6 +108,45 @@ reviews and upgrades the root-owned scripts. If the root-owned serving env
 or Compose configuration must change, reconcile it separately with the live
 services before attempting CD.
 
+### C2.4 upgrade of an existing C2.3 gateway
+
+The first real release exposed the difference between classic Docker image IDs
+(config digests) and Docker 29's containerd image-store IDs (manifest digests).
+The candidate pull stopped before any container replacement or journal write.
+Do not rerun the old schema-1 release tag. The new schema-2 manifest verifies
+the tested archive's image-config digest against the immutable GHCR manifest,
+and the VPS records its own verified local image ID. Only Linux/amd64
+single-platform manifests are supported; unrecognized identities fail closed.
+
+After applying and committing C2.4 and passing local tests, use the existing
+admin SSH access. Do not run any other release concurrently. Transfer only
+the reviewed committed scripts; the administrator explicitly upgrades the
+engine under its existing deployment lock, checks the exact C2.3 baseline,
+rejects pending recovery and saves a root-owned backup. No restart, Docker
+store migration, credential change or bootstrap reinstall is required.
+
+```bash
+(
+  set -e
+  STAGE="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes nyc-v2 \
+    'mktemp -d "$HOME/nyc-v2-cd-upgrade.XXXXXX"')"
+  [[ "$STAGE" =~ ^/home/tuo/nyc-v2-cd-upgrade\.[A-Za-z0-9]+$ ]]
+  scp -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    release/deploy_serving.py release/vps_gateway.py \
+    release/upgrade_vps_gateway.py "nyc-v2:$STAGE/"
+  ssh -t -o StrictHostKeyChecking=yes nyc-v2 \
+    "sudo python3 -I '$STAGE/upgrade_vps_gateway.py' '$STAGE'"
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes nyc-v2 \
+    "rm -- '$STAGE/deploy_serving.py' '$STAGE/vps_gateway.py' '$STAGE/upgrade_vps_gateway.py' && rmdir -- '$STAGE'"
+)
+```
+
+Once ordinary CI is green, run `python3 release/release_cli.py status` to
+verify the new gateway and unchanged live state. Then authorize a fresh
+rollback exercise; a verified rollback is intentionally reported as failure
+by Actions. Only after that succeeds as an exercise should a normal release
+be attempted.
+
 The fixed GHCR images are `ghcr.io/tuoyang263/nyc-v2-serving-api` and
 `ghcr.io/tuoyang263/nyc-v2-serving-frontend`. First publishing uses the
 workflow's built-in token. Packages may be private even for a public repository.
@@ -148,8 +187,13 @@ again. No additional confirmation is required.
 Actions reruns its full CI and exports the *production* serving images that
 were tested in that run, rather than rebuilding after CI. The publish job
 only runs when all three CI jobs have passed. It pushes versioned candidates,
-captures their immutable manifest digests and Docker image IDs, creates a
-pending deployment, and exports a manifest bound to this run and commit.
+captures their immutable manifest digests and loaded CI image IDs, verifies
+the registry manifest's config digest against the exact tested Docker-save
+archive using Buildx, and exports a schema-2 manifest bound to this run and
+commit after creating a pending deployment. The local daemon ID may differ
+between CI and the VPS. The VPS checks the digest reference, revision, platform
+and permitted config/manifest identity, then records the local ID for exact
+container health checks and rollback.
 Both candidate images are published; only changed images are pulled and
 recreated on the VPS. The CLI verifies the manifest, then deploys over SSH.
 The Actions "VPS deployment and verified rollback result" job waits up to 30

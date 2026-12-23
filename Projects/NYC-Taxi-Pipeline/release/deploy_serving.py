@@ -24,6 +24,15 @@ HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ID = re.compile(r"sha256:[0-9a-f]{64}\Z")
 TAG = re.compile(r"nyc-v2-deploy-([0-9a-f]{12})-[0-9a-f]{12}\Z")
+PLATFORM = "linux/amd64"
+MANIFEST_MEDIA_TYPES = {
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+}
+CONFIG_MEDIA_TYPES = {
+    "application/vnd.docker.container.image.v1+json",
+    "application/vnd.oci.image.config.v1+json",
+}
 
 
 class ReleaseError(RuntimeError):
@@ -55,7 +64,8 @@ def image_ref(service, value):
 
 
 def validate_manifest(manifest):
-    require(manifest.get("schema_version") == 1, "Unsupported release manifest")
+    require(manifest.get("schema_version") == 2, "Unsupported release manifest; publish a new verified release")
+    require(manifest.get("platform") == PLATFORM, "Unsupported release platform")
     require(manifest.get("repository") == REPOSITORY, "Wrong repository")
     commit = manifest.get("commit", "")
     tag = TAG.fullmatch(manifest.get("tag", ""))
@@ -68,9 +78,36 @@ def validate_manifest(manifest):
     for name in SERVICES:
         entry = entries[name]
         require(HEX64.fullmatch(entry.get("input_sha256", "")), "Invalid image input fingerprint")
-        require(ID.fullmatch(entry.get("image_id", "")), "Invalid image ID")
+        require(set(entry) == {"input_sha256", "ci_image_id", "config_digest", "ref"},
+                "Invalid release image identity fields")
+        require(ID.fullmatch(entry.get("ci_image_id", "")), "Invalid CI image ID")
+        require(ID.fullmatch(entry.get("config_digest", "")), "Invalid image config digest")
         image_ref(name, entry.get("ref"))
     return manifest
+
+
+def verify_pulled_image(name, entry, item, commit):
+    """Registry digest identifies the artifact; daemon ID identifies a local image.
+
+    Classic stores expose the config digest as Id. Containerd stores can expose
+    the manifest digest instead. Only the two certified identities are allowed.
+    """
+    ref = image_ref(name, entry["ref"])
+    manifest_digest = ref.split("@", 1)[1]
+    require(ref in (item.get("RepoDigests") or []), "Pulled registry digest mismatch")
+    require(item.get("Os") == "linux" and item.get("Architecture") == "amd64",
+            "Pulled image platform mismatch")
+    require((item["Config"].get("Labels") or {}).get("org.opencontainers.image.revision") == commit,
+            "Pulled image revision mismatch")
+    identity = item.get("Id")
+    require(identity in {entry["config_digest"], manifest_digest},
+            f"Pulled local image ID mismatch for {name}: {identity}")
+    descriptor = item.get("Descriptor")
+    if descriptor is not None or identity != entry["config_digest"]:
+        require(isinstance(descriptor, dict) and descriptor.get("digest") == manifest_digest
+                and descriptor.get("mediaType") in MANIFEST_MEDIA_TYPES,
+                "Pulled image manifest descriptor mismatch")
+    return identity
 
 
 def read_json(path):
@@ -278,11 +315,9 @@ class Runtime:
         return json.loads(run(["docker", "image", "inspect", ref]))[0]["Id"]
 
     def pull(self, name, entry, commit):
-        run(["docker", "pull", image_ref(name, entry["ref"])], timeout=300)
+        run(["docker", "pull", "--platform", PLATFORM, image_ref(name, entry["ref"])], timeout=300)
         item = json.loads(run(["docker", "image", "inspect", entry["ref"]]))[0]
-        require(item["Id"] == entry["image_id"] and entry["ref"] in item.get("RepoDigests", []), "Pulled image identity mismatch")
-        require((item["Config"].get("Labels") or {}).get("org.opencontainers.image.revision") == commit,
-                "Pulled image revision mismatch")
+        return verify_pulled_image(name, entry, item, commit)
 
     def backup(self, snapshot):
         refs = {}
@@ -326,9 +361,12 @@ class Runtime:
             if not changed:
                 return {"outcome": "no_change", "changed": [], "cache_activation_changed": False}
             # Pull only selected immutable digests; retain old IDs before any restart.
-            entries = {n: (manifest["images"][n] if n in changed else before["state"]["images"][n]) for n in SERVICES}
+            entries = {n: dict(manifest["images"][n] if n in changed else before["state"]["images"][n])
+                       for n in SERVICES}
             for name in changed:
-                self.pull(name, entries[name], manifest["commit"])
+                # The ID stored in deployment state is the runtime daemon's ID,
+                # not the ID from the CI runner. Smoke/rollback compare local IDs.
+                entries[name]["image_id"] = self.pull(name, entries[name], manifest["commit"])
             require(digest(self.snapshot()) == expected_snapshot, "Deployment state changed during image pulls")
             previous = self.backup(before)
             journal = {"before": before, "changed": changed, "rollback_refs": previous,
