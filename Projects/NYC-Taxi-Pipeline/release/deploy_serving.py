@@ -1,16 +1,14 @@
-"""VPS serving-only transaction. Standard library only; also runs over SSH stdin.
+"""VPS serving-only transaction. Loaded by the fixed privileged VPS gateway.
 
 Never starts Airflow, writes the certified cache, or invokes AWS/Terraform.
 """
 from __future__ import annotations
 
-import argparse
 import fcntl
 import hashlib
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import tempfile
@@ -363,34 +361,3 @@ class Runtime:
             require(journal["commit"] == expected_commit, "Recovery requires original authorized commit")
             self.restore(journal)
             return {"outcome": "rolled_back", "changed": journal["changed"]}
-
-
-def interrupt(signum, _frame):
-    raise ReleaseError(f"Interrupted by signal {signum}")
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("status", "deploy", "recover"))
-    parser.add_argument("request")
-    args = parser.parse_args()
-    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(signum, interrupt)
-    try:
-        request = json.loads(args.request)
-        runtime = Runtime(request["config"], request["compose_sha256"])
-        if args.action == "status":
-            result = runtime.snapshot()
-        elif args.action == "deploy":
-            result = runtime.deploy(request["manifest"], request["expected_snapshot"], request.get("exercise", False))
-        else:
-            result = runtime.recover(request["commit"])
-        print(json.dumps(result), flush=True)
-        return 0 if args.action != "deploy" or result.get("outcome") in {"success", "no_change"} else 1
-    except Exception as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":
-    sys.exit(main())

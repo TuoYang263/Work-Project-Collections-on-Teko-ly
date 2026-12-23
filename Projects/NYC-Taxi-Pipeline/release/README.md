@@ -1,4 +1,4 @@
-# NYC V2 — C2.2 controlled serving release
+# NYC V2 — C2.2/C2.3 controlled serving release
 
 ## Boundary
 
@@ -32,51 +32,89 @@ artifacts and create deployment statuses for this repository. Do not copy SSH
 private keys, tokens, AWS config or the release config into this repository.
 Do not disable SSH host-key verification.
 
-On the VPS, obtain the **actual** existing project directory and Compose
-project name from the live containers. Do not dump container environments:
+### VPS deployment privilege boundary
+
+The verified host uses SSH alias `nyc-v2`, account `tuo`, project
+`nyc-v2-serving`, Compose `/home/tuo/nyc-v2/app/docker-compose.serving.yaml`
+and environment `/home/tuo/nyc-v2/config/serving.env`. The SSH user cannot
+access the Docker socket and normal sudo requires a password. Do not add
+the user to the Docker group or authorize passwordless Python/Docker/shell.
+The fixed gateway is installed once by the existing VPS administrator. It
+receives only bounded JSON (status, deploy, recover), uses root-owned
+configuration and state, and checks its code fingerprint against the CLI.
+It does not accept paths, commands or executable code from SSH. The owner is
+trusted to authorize application images; this is a narrow operational entry
+point, not a sandbox for hostile container images.
+
+First, from the committed NYC project in WSL, with ordinary CI green, unlock
+the existing SSH identity for the operator session if needed:
 
 ```bash
-docker ps --filter label=com.docker.compose.project=nyc-v2-serving
-docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' nyc-v2-serving-api-1
-docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' nyc-v2-serving-api-1
+eval "$(ssh-agent -s)"
+ssh-add -t 7200 ~/.ssh/nyc_v2_hetzner
+ssh -o BatchMode=yes -o StrictHostKeyChecking=yes nyc-v2 true
 ```
 
-Use the actual existing serving environment file and the exact existing
-`docker-compose.serving.yaml`. The SSH account must already have the narrow
-operational access needed to run Docker, read the certified cache pointer and
-create its own release state directory. No root login or extra permissions are
-requested by the application. The existing Compose must resolve successfully:
+Transfer only the reviewed committed deployment code and Compose file, no
+environment file or credential. A unique private staging directory is
+created by the SSH user. Use the existing sudo password only for explicit
+one-time installation, not for individual releases:
 
 ```bash
-docker compose -p nyc-v2-serving --env-file /ACTUAL/serving.env \
-  -f /ACTUAL/docker-compose.serving.yaml config --quiet
+(
+  set -e
+  STAGE="$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes nyc-v2 \
+    'mktemp -d "$HOME/nyc-v2-cd-bootstrap.XXXXXX"')"
+  [[ "$STAGE" =~ ^/home/tuo/nyc-v2-cd-bootstrap\.[A-Za-z0-9]+$ ]]
+  scp -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    release/deploy_serving.py release/vps_gateway.py \
+    release/install_vps_gateway.sh docker-compose.serving.yaml \
+    "nyc-v2:$STAGE/"
+  ssh -t -o StrictHostKeyChecking=yes nyc-v2 \
+    "sudo bash '$STAGE/install_vps_gateway.sh' '$STAGE'"
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes nyc-v2 \
+    "rm -- '$STAGE/deploy_serving.py' '$STAGE/vps_gateway.py' '$STAGE/install_vps_gateway.sh' '$STAGE/docker-compose.serving.yaml' && rmdir -- '$STAGE'"
+)
 ```
 
-Create a local-only file in WSL `~/.config/nyc-v2/release.json` (mode 0600)
-with the real paths; placeholders below are not commands to execute blindly:
+Review the files before running the installer. It checks normalized CRLF/LF
+Compose identity, copies the existing host environment into root-only
+`/etc/nyc-v2-serving-release/serving.env` without printing it, verifies
+Compose configuration without starting containers, and installs the exact
+no-argument gateway sudo rule. The optional HTTPS origin is provided during
+bootstrap (empty permits only local smoke; verify the public dashboard
+separately). The root-owned serving Compose copy uses the same project name
+and absolute data mounts; it intentionally does not build from the old
+user-owned application directory. Gateway state is separate at
+`/var/lib/nyc-v2-serving-release`. Existing cache and containers are untouched
+by bootstrap. Subsequent host configuration or gateway upgrades require
+explicit administrator review; do not overwrite a pending deployment journal.
+The existing data scheduler and refresh controller retain their own paths.
 
-```json
-{
-  "ssh_host": "YOUR_EXISTING_VPS_ALIAS",
-  "project_name": "nyc-v2-serving",
-  "project_dir": "/ACTUAL/VPS/PROJECT",
-  "env_file": "/ACTUAL/VPS/serving.env",
-  "state_dir": "/ACTUAL/VPS/OPERATOR-HOME/.local/share/nyc-v2-serving-release",
-  "public_url": "https://YOUR_ACTUAL_DOMAIN"
-}
+Create the local-only WSL config (no secrets):
+
+```bash
+mkdir -p ~/.config/nyc-v2
+(umask 077; printf '%s\n' '{"ssh_host":"nyc-v2"}' > ~/.config/nyc-v2/release.json)
+python3 release/release_cli.py status
 ```
 
-The optional public HTTPS origin checks the externally accessible frontend in
-addition to the mandatory local UI and API checks; remove that field if not
-configured yet. The state directory must be on persistent native Linux storage
-outside the certified cache and Airflow control state, owned by the operator.
+The status command requires a green pushed commit and verifies the installed
+gateway, normalized Compose identity, live image IDs and existing runtime
+contract without creating a release tag, registry publish or deployment.
+The one-time install does not authorize future host configuration changes.
+If the gateway code changes, the CLI fails closed until an administrator
+reviews and upgrades the root-owned scripts. If the root-owned serving env
+or Compose configuration must change, reconcile it separately with the live
+services before attempting CD.
 
 The fixed GHCR images are `ghcr.io/tuoyang263/nyc-v2-serving-api` and
 `ghcr.io/tuoyang263/nyc-v2-serving-frontend`. First publishing uses the
 workflow's built-in token. Packages may be private even for a public repository.
 For private packages, the VPS operator must independently configure read-only
 registry authentication (a token with only `read:packages` and the required
-package access, stored on the VPS, never in the repo). For approved public
+package access, stored in the root gateway Docker credential configuration,
+never in the repo). For approved public
 packages an anonymous pull is sufficient. Review image contents and package
 visibility before making packages public. This procedure does not change
 package visibility or create tokens automatically.

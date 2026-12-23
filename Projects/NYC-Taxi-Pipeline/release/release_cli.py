@@ -227,20 +227,26 @@ def wait_for_operator(deployment_id):
     raise ReleaseError("No verified operator result within 30 minutes; actual VPS state must be reconciled")
 
 
+def gateway_fingerprint():
+    files = ("deploy_serving.py", "vps_gateway.py")
+    return digest({name: hashlib.sha256((PROJECT / "release" / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+                   for name in files})
+
+
 def load_config(path):
     config = json.loads(Path(path).expanduser().read_text())
+    require(set(config) == {"ssh_host"}, "Local release config must contain only ssh_host")
     require(re.fullmatch(r"(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9][A-Za-z0-9_.-]*", config.get("ssh_host", "")), "Use an existing SSH host alias")
-    require(config.get("project_name") == "nyc-v2-serving", "Wrong serving project")
-    for key in ("project_dir", "env_file", "state_dir"):
-        require(isinstance(config.get(key), str) and config[key].startswith("/"), f"Absolute VPS {key} required")
     return config
 
 
 def remote(config, action, request, timeout=1350):
-    request = {**request, "config": {k: v for k, v in config.items() if k != "ssh_host"}}
+    # The privileged endpoint is installed once by the VPS administrator.
+    # No operator-controlled paths, commands or Python source cross this boundary.
+    payload = {**request, "action": action, "gateway_sha256": gateway_fingerprint()}
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "--",
-           config["ssh_host"], shlex.join(["python3", "-", action, json.dumps(request, separators=(",", ":"))])]
-    p = subprocess.run(cmd, input=(PROJECT / "release" / "deploy_serving.py").read_text(),
+           config["ssh_host"], "sudo -n /usr/local/libexec/nyc-v2-serving-release/vps_gateway.py"]
+    p = subprocess.run(cmd, input=json.dumps(payload),
                        text=True, stdout=subprocess.PIPE, timeout=timeout)
     try:
         result = json.loads(p.stdout)
@@ -359,6 +365,8 @@ def main():
     operator = commands.add_parser("release")
     operator.add_argument("--config", default="~/.config/nyc-v2/release.json")
     operator.add_argument("--exercise-rollback", action="store_true")
+    status = commands.add_parser("status", help="Read-only VPS preflight")
+    status.add_argument("--config", default="~/.config/nyc-v2/release.json")
     recovery = commands.add_parser("recover")
     recovery.add_argument("--config", default="~/.config/nyc-v2/release.json")
     recovery.add_argument("--commit", required=True, help="Original authorized release commit in journal")
@@ -372,6 +380,10 @@ def main():
     try:
         if args.action == "release":
             release(load_config(args.config), args.exercise_rollback)
+        elif args.action == "status":
+            commit, branch = target()
+            verify_ci(commit, branch)
+            print(json.dumps(remote(load_config(args.config), "status", {"compose_sha256": compose_hash(commit)}, timeout=90), indent=2))
         elif args.action == "recover":
             require(SHA.fullmatch(args.commit), "Invalid commit")
             print(remote(load_config(args.config), "recover", {"compose_sha256": compose_hash(args.commit), "commit": args.commit}))
