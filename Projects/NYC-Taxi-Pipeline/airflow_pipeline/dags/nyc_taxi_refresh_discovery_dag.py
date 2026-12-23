@@ -24,6 +24,7 @@ from scripts.refresh_runtime import prepare_and_trigger, monitor_child
 from scripts.refresh_runtime_preflight import before_new_candidate
 from scripts.refresh_completion import recovery_request, certify_refresh, finish_refresh
 from scripts.refresh_ownership import WRITE_POOL
+from scripts.c4_admission import require_cloud_interval
 from scripts.refresh_ssh_transport import SSHTransport
 from scripts import get_logger
 
@@ -32,9 +33,14 @@ logger = get_logger("nyc_taxi_refresh_discovery")
 
 def execute_discovery(**context):
     interval_start = context["data_interval_start"]
+    require_cloud_interval(context.get("dag_run"), context.get("data_interval_end"))
 
     # Weekly safety verification on Monday (UTC).
     force_verification = interval_start.in_timezone("UTC").weekday() == 0
+
+    def admit_new_candidate():
+        require_cloud_interval(context.get("dag_run"), context.get("data_interval_end"))
+        before_new_candidate()
 
     transport = SSHTransport.from_environment()
     with requests.Session() as session:
@@ -44,7 +50,7 @@ def execute_discovery(**context):
             acknowledge=transport.acknowledge,
             observe=transport.observe,
             force_content_verification=force_verification,
-            before_new_candidate=before_new_candidate,
+            before_new_candidate=admit_new_candidate,
         )
 
     result = {

@@ -1,0 +1,7 @@
+*.env
+.env
+manifest.json
+private/
+
+*.zip
+__pycache__/

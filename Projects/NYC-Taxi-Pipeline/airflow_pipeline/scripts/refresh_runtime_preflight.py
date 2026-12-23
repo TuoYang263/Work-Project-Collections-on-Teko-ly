@@ -26,6 +26,7 @@ from scripts.refresh_redshift_infrastructure import (
     verify_source_identity,
 )
 from scripts.refresh_ssh_transport import SSHTransport
+from scripts.refresh_aws_identity import EXTERNAL, INSTANCE, source_mode
 
 SOURCE_PROFILE = "nyc-v2"
 RUNTIME_PROFILE = "nyc-v2-runtime"
@@ -73,12 +74,13 @@ def _file(path, label, *, private=False):
     return path
 
 
-def validate_profiles(config_path, credentials_path):
+def validate_profiles(config_path, credentials_path, *, mode=EXTERNAL):
     """Only one explicitly configured renewable external source and two roles.
 
     The helper is an operator-installed, trusted executable. Do NOT execute it
     just to validate the local file. Renewal remains a live acceptance check.
     """
+    require(mode in (EXTERNAL, INSTANCE), "Unknown AWS source mode")
     config = _file(config_path, "AWS profile configuration", private=True)
     credentials = _file(credentials_path, "empty AWS credentials", private=True)
     require(
@@ -100,6 +102,11 @@ def validate_profiles(config_path, credentials_path):
         values = parser[f"profile {name}"]
         require(values.get("region") == REGION, "AWS profile region mismatch")
         if role is None:
+            if mode == INSTANCE:
+                # The SDK and Terraform backend use this named, region-only
+                # profile directly. Only the instance provider may supply it.
+                require(set(values) == {"region"}, "EC2 source profile must be region-only")
+                continue
             require(
                 set(values) == {"region", "credential_process"},
                 "AWS source must use only a trusted credential_process",
@@ -121,11 +128,23 @@ def validate_profiles(config_path, credentials_path):
                     "region",
                     "role_arn",
                     "source_profile",
+                    "credential_source",
                     "role_session_name",
                     "duration_seconds",
                 }
                 and values.get("role_arn") == f"arn:aws:iam::{ACCOUNT}:role/{role}"
-                and values.get("source_profile") == SOURCE_PROFILE,
+                and (
+                    (
+                        mode == EXTERNAL
+                        and values.get("source_profile") == SOURCE_PROFILE
+                        and "credential_source" not in values
+                    )
+                    or (
+                        mode == INSTANCE
+                        and values.get("credential_source") == "Ec2InstanceMetadata"
+                        and "source_profile" not in values
+                    )
+                ),
                 "AWS role profile outside approved chain",
             )
             if "duration_seconds" in values:
@@ -202,13 +221,17 @@ def validate_runtime_configuration(policy=None, *, require_enabled=True):
         os.getenv("AWS_PROFILE") == RUNTIME_PROFILE
         and os.getenv("AWS_DEFAULT_PROFILE", RUNTIME_PROFILE) == RUNTIME_PROFILE
         and os.getenv("AWS_REGION") == REGION
-        and os.getenv("AWS_DEFAULT_REGION", REGION) == REGION
-        and os.getenv("AWS_EC2_METADATA_DISABLED") == "true",
+        and os.getenv("AWS_DEFAULT_REGION", REGION) == REGION,
         "Unexpected runtime AWS environment",
+    )
+    mode = source_mode()
+    require(
+        os.getenv("AWS_EC2_METADATA_DISABLED") == ("false" if mode == INSTANCE else "true"),
+        "Unexpected runtime metadata setting",
     )
     configured_source_role()
     validate_profiles(
-        os.getenv("AWS_CONFIG_FILE"), os.getenv("AWS_SHARED_CREDENTIALS_FILE")
+        os.getenv("AWS_CONFIG_FILE"), os.getenv("AWS_SHARED_CREDENTIALS_FILE"), mode=mode
     )
     _tool_versions()
     _module()
@@ -239,10 +262,15 @@ def verify_live_identities():
     import boto3
     from botocore.credentials import RefreshableCredentials
 
+    mode = source_mode()
     for profile, role in REQUIRED_PROFILES.items():
         session = boto3.Session(profile_name=profile, region_name=REGION)
         credentials = session.get_credentials()
-        expected_method = "custom-process" if role is None else "assume-role"
+        expected_method = (
+            ("iam-role" if mode == INSTANCE else "custom-process")
+            if role is None
+            else "assume-role"
+        )
         require(
             isinstance(credentials, RefreshableCredentials)
             and credentials.method == expected_method,

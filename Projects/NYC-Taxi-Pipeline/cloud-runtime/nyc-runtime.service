@@ -1,0 +1,18 @@
+[Unit]
+Description=NYC V2 approved runtime lifecycle
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+RequiresMountsFor=/srv/nyc-runtime-data
+ConditionPathExists=/etc/nyc-runtime/approved-launch.json
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/nyc-runtime/current/cloud-runtime/host_lifecycle.py --config /etc/nyc-runtime/approved-launch.json
+TimeoutStartSec=infinity
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

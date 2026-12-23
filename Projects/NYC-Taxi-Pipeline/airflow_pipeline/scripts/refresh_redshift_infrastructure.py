@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from botocore.exceptions import ClientError
+from scripts.refresh_aws_identity import INSTANCE, source_mode, terraform_metadata_environment
 from scripts.redshift_cloud_integration import ApprovedDeployment, verify_deployment
 
 REGION = "eu-central-1"
@@ -372,9 +373,20 @@ class Terraform:
             AWS_PROFILE="nyc-v2",
             AWS_REGION=REGION,
             AWS_DEFAULT_REGION=REGION,
-            AWS_EC2_METADATA_DISABLED="true",
             TF_IN_AUTOMATION="1",
         )
+        metadata = terraform_metadata_environment()
+        if source_mode() == INSTANCE:
+            # Cleanup may run after the admission preflight. Revalidate profile
+            # shape without requiring a currently enabled paid-work policy.
+            from scripts.refresh_runtime_preflight import validate_profiles
+
+            validate_profiles(
+                env.get("AWS_CONFIG_FILE"),
+                env.get("AWS_SHARED_CREDENTIALS_FILE"),
+                mode=INSTANCE,
+            )
+        env.update(metadata)
         remaining = receipt.expires_at - time.time()
         require(remaining > 0, "Refresh deadline expired")
         process = subprocess.Popen(

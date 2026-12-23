@@ -1,0 +1,152 @@
+# Standalone C4-B candidate. Never merge with WSL/base Compose.
+# Do not start before the C4-C fenced restore and launch approval.
+x-airflow-env: &airflow-env
+  PYTHONPATH: /opt/airflow
+  AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+  AIRFLOW__SCHEDULER__STANDALONE_DAG_PROCESSOR: "false"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://airflow:${NYC_DB_PASSWORD:?private restored DB password}@postgres/airflow"
+  AIRFLOW__CELERY__RESULT_BACKEND: "db+postgresql://airflow:${NYC_DB_PASSWORD:?private restored DB password}@postgres/airflow"
+  AIRFLOW__CELERY__BROKER_URL: redis://redis:6379/0
+  AIRFLOW__CORE__FERNET_KEY: "${NYC_AIRFLOW_FERNET_KEY:?verified migrated Fernet key}"
+  AIRFLOW__WEBSERVER__SECRET_KEY: "${NYC_AIRFLOW_SECRET_KEY:?private Airflow secret}"
+  AIRFLOW__CELERY__WORKER_CONCURRENCY: "1"
+  AIRFLOW__LOGGING__REMOTE_LOGGING: "false"
+  AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+  AWS_EC2_METADATA_DISABLED: "true"
+  GOOGLE_APPLICATION_CREDENTIALS: ""
+x-airflow: &airflow
+  image: "${NYC_RUNTIME_IMAGE:?immutable runtime image digest required}"
+  platform: linux/amd64
+  restart: "no"
+  init: true
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  environment: *airflow-env
+services:
+  postgres:
+    image: "${NYC_POSTGRES_IMAGE:?immutable Postgres 13 digest required}"
+    platform: linux/amd64
+    restart: "no"
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_DB: airflow
+      POSTGRES_PASSWORD: "${NYC_DB_PASSWORD:?private restored DB password}"
+    volumes:
+      - type: bind
+        source: /srv/nyc-runtime-data/postgres
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+    networks: [control]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow", "-d", "airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  redis:
+    image: "${NYC_REDIS_IMAGE:?immutable Redis 7.2 digest required}"
+    platform: linux/amd64
+    restart: "no"
+    # Migration requires drained queue; Redis is not durable business state.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [control]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    networks: [control]
+    volumes:
+      - type: bind
+        source: /srv/nyc-runtime-data/data
+        target: /opt/airflow/data
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/nyc-runtime-data/logs
+        target: /opt/airflow/logs
+        bind:
+          create_host_path: false
+  airflow-worker:
+    <<: *airflow
+    command: celery worker
+    networks: [control, egress]
+    stop_grace_period: 120s
+    environment:
+      <<: *airflow-env
+      PYSPARK_SUBMIT_ARGS: "--master local[2] --driver-memory 2g --conf spark.sql.shuffle.partitions=8 pyspark-shell"
+      NYC_V2_C4_CLOUD: "true"
+      NYC_V2_C4_INTERVAL_END: "${NYC_V2_C4_INTERVAL_END:?approved wake interval}"
+      NYC_V2_C4_ADMISSION_DEADLINE: "${NYC_V2_C4_ADMISSION_DEADLINE:?approved infrastructure deadline}"
+      AWS_PROFILE: nyc-v2-runtime
+      AWS_DEFAULT_PROFILE: nyc-v2-runtime
+      AWS_REGION: eu-central-1
+      AWS_DEFAULT_REGION: eu-central-1
+      AWS_CONFIG_FILE: /run/nyc-v2/aws/config
+      AWS_SHARED_CREDENTIALS_FILE: /run/nyc-v2/aws/empty_credentials
+      NYC_V2_AWS_SOURCE_MODE: ec2-instance
+      AWS_EC2_METADATA_DISABLED: "false"
+      AWS_EC2_METADATA_V1_DISABLED: "true"
+      NYC_V2_SOURCE_ROLE: NYCV2EC2SourceRole
+      NYC_V2_RAW_BUCKET: "${NYC_V2_RAW_BUCKET:?required}"
+      NYC_V2_SERVING_BUCKET: "${NYC_V2_SERVING_BUCKET:?required}"
+      NYC_V2_REFRESH_POLICY_PATH: /run/nyc-v2/refresh_policy.json
+      NYC_V2_REDSHIFT_RUNTIME_ENABLED: "${NYC_V2_REDSHIFT_RUNTIME_ENABLED:-false}"
+      NYC_V2_REDSHIFT_MODULE_PATH: /opt/nyc-v2/infra/redshift_serverless
+      NYC_V2_DELIVERY_HOST: "${NYC_V2_DELIVERY_HOST:?required}"
+      NYC_V2_DELIVERY_USER: "${NYC_V2_DELIVERY_USER:?required}"
+      NYC_V2_DELIVERY_PORT: "${NYC_V2_DELIVERY_PORT:-22}"
+      NYC_V2_DELIVERY_KNOWN_HOSTS: /run/nyc-v2/ssh/known_hosts
+      NYC_V2_DELIVERY_IDENTITY_FILE: /run/nyc-v2/ssh/id_ed25519
+      NYC_V2_DELIVERY_REMOTE_PROJECT: "${NYC_V2_DELIVERY_REMOTE_PROJECT:?required}"
+      NYC_V2_DELIVERY_REMOTE_PYTHON: "${NYC_V2_DELIVERY_REMOTE_PYTHON:?required}"
+      NYC_V2_DELIVERY_CACHE_ROOT: "${NYC_V2_DELIVERY_CACHE_ROOT:?required}"
+      NYC_V2_DELIVERY_MAX_BYTES: "${NYC_V2_DELIVERY_MAX_BYTES:-33554432}"
+      NYC_V2_DELIVERY_USE_AGENT: "false"
+      NYC_V2_DELIVERY_TIMEOUT: "${NYC_V2_DELIVERY_TIMEOUT:-900}"
+    volumes:
+      - type: bind
+        source: /srv/nyc-runtime-data/data
+        target: /opt/airflow/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/nyc-runtime-data/logs
+        target: /opt/airflow/logs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/nyc-runtime-data/private/worker
+        target: /run/nyc-v2
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${NYC_RUNTIME_RELEASE_DIR:?verified immutable release directory}/infra/redshift_serverless"
+        target: /opt/nyc-v2/infra/redshift_serverless
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  control:
+    driver_opts:
+      com.docker.network.bridge.name: nyc-c4-control
+    internal: true
+    enable_ipv6: false
+  egress:
+    driver_opts:
+      com.docker.network.bridge.name: nyc-c4-egress
+    enable_ipv6: false
