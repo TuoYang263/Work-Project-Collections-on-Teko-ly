@@ -1,0 +1,27 @@
+digraph architecture {
+  // Render with neato -n2 -Tsvg (node positions are intentional).
+  graph [bgcolor="white", pad=0.25, splines=line, fontname="Arial"]
+  node [shape=box, style=filled, fillcolor="white", color="#64748b", fontname="Arial", fontsize=13, width=2.7, height=0.8, fixedsize=true]
+  edge [color="#475569", arrowsize=0.75, fontname="Arial", fontsize=11]
+  tlc [pos="105,340!", label="Public source\nNYC TLC monthly files", fillcolor="#f1f5f9"]
+  raw [pos="345,340!", label="AWS · Versioned S3\nRaw objects and source pins", fillcolor="#f1f5f9"]
+  spark [pos="585,340!", label="WSL · PySpark / Delta\nBronze → Silver → Gold"]
+  control [pos="585,235!", label="WSL · Airflow\nDiscovery, owner, policy,\nwatermark / durable evidence"]
+  rs [pos="345,235!", label="AWS · Temporary Redshift\nReconcile and publish\nTerraform + DynamoDB journal", fillcolor="#f1f5f9"]
+  artifact [pos="105,235!", label="AWS · S3\nCertified immutable export", fillcolor="#f1f5f9"]
+  delivery [pos="105,130!", label="WSL · Delivery controller\nCleanup, verify, deliver"]
+  cache [pos="345,130!", label="VPS · SSH receiver\nImmutable Parquet cache\nReservation + active pointer", fillcolor="#edf5f2"]
+  serving [pos="585,130!", label="VPS · FastAPI / DuckDB\nRelease-pinned queries", fillcolor="#edf5f2"]
+  ui [pos="585,25!", label="VPS · Streamlit / HTTPS\nMobility Explorer\nOperations Center", fillcolor="#edf5f2"]
+  tlc:e -> raw:w
+  raw:e -> spark:w
+  control:n -> spark:s [style=dashed, color="#64748b"]
+  spark:sw -> rs:ne
+  rs:w -> artifact:e
+  artifact:s -> delivery:n
+  delivery:e -> cache:w
+  cache:sw -> delivery:se [style=dashed, color="#25628a"]
+  ack [shape=plaintext, fixedsize=false, width=0, height=0, label="Readback / ACK", pos="225,77!", fontsize=11, fontcolor="#25628a"]
+  cache:e -> serving:w
+  serving:s -> ui:n
+}

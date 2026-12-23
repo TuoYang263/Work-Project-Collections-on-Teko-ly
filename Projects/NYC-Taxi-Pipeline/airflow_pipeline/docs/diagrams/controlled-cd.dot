@@ -1,0 +1,30 @@
+digraph cd {
+  graph [rankdir=TB, bgcolor="white", pad=0.22, nodesep=0.35, ranksep=0.45, fontname="Arial"]
+  node [shape=box, style=filled, fillcolor="white", color="#64748b", fontname="Arial", fontsize=13, margin="0.16,0.10"]
+  edge [color="#475569", fontname="Arial", fontsize=11, arrowsize=0.7]
+  push [label="Push commit"]
+  ci [label="GitHub Actions CI\nAirflow · API · frontend · image tests"]
+  approved [shape=diamond, label="Green exact commit\n+ owner approval?", fillcolor="#f1f5f9"]
+  end [label="CI only / stop\nNo VPS deployment", fillcolor="#f1f5f9"]
+  ghcr [label="Publish tested images to GHCR\nImmutable registry digests"]
+  gateway [label="Fixed VPS gateway via WSL CLI\nVerify identity / config; save prior image IDs"]
+  deploy [label="Deploy candidate images\nHealth and smoke checks"]
+  passed [shape=diamond, label="Checks pass?", fillcolor="#f1f5f9"]
+  success [label="Record successful deployment", fillcolor="#edf5f2"]
+  rollback [label="Restore previous exact images\nRepeat smoke checks", fillcolor="#fff3e8"]
+  rb [shape=diamond, label="Rollback verified?", fillcolor="#f1f5f9"]
+  failed [label="Report candidate failure\nPrevious version restored", fillcolor="#fff3e8"]
+  uncertain [label="Retain pending journal\nBlock blind retries", fillcolor="#fff3e8"]
+  push -> ci -> approved
+  approved -> end [label="No"]
+  approved -> ghcr [label="Yes"]
+  ghcr -> gateway -> deploy -> passed
+  passed -> success [label="Yes"]
+  passed -> rollback [label="No"]
+  rollback -> rb
+  rb -> failed [label="Yes"]
+  rb -> uncertain [label="No"]
+  {rank=same; end; approved}
+  {rank=same; success; rollback}
+  {rank=same; failed; uncertain}
+}

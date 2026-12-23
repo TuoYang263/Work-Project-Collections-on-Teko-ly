@@ -1,0 +1,25 @@
+digraph refresh {
+  graph [rankdir=TB, bgcolor="white", pad=0.22, nodesep=0.35, ranksep=0.45, fontname="Arial"]
+  node [shape=box, style=filled, fillcolor="white", color="#64748b", fontname="Arial", fontsize=13, margin="0.16,0.10"]
+  edge [color="#475569", fontname="Arial", fontsize=11, arrowsize=0.7]
+  discover [label="Discover source versions\nLatest 3 months + boundary input"]
+  compare [shape=diamond, label="Changed?", fillcolor="#f1f5f9"]
+  skip [label="No change\nSkip paid work", fillcolor="#f1f5f9"]
+  stop [label="Unknown input\nFail closed", fillcolor="#fff3e8"]
+  admit [label="Authorize execution\nOwner · policy · exact source pins"]
+  child [label="Run reserved medallion child\nBronze → Silver → Gold quality gate"]
+  certify [label="Reconcile and certify\nRedshift publication / immutable export"]
+  cleanup [label="Verify owned resource cleanup"]
+  activate [label="Deliver and activate cache\nVPS predecessor · reservation · readback"]
+  watermark [label="Commit watermark\nOnly after verified delivery"]
+  ack [label="ACK and release owner\nCleanup + ACK proof", fillcolor="#edf5f2"]
+  hold [label="Failure / uncertain outcome\nRetain owner and evidence.\nReconcile the exact candidate.\nLost ACK: replay ACK only.", fillcolor="#fff3e8"]
+  discover -> compare
+  compare -> skip [label="No"]
+  compare -> stop [label="Unknown"]
+  compare -> admit [label="Yes"]
+  admit -> child -> certify -> cleanup -> activate -> watermark -> ack
+  {rank=same; skip; admit; stop; skip -> admit -> stop [style=invis]}
+  {rank=same; activate; hold}
+  activate -> hold [style=dashed, label="Any stage fails /\noutcome unknown", color="#a16236", fontcolor="#8c4c28"]
+}

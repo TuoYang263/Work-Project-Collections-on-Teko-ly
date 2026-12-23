@@ -1,122 +1,212 @@
-# NYC Yellow Taxi Data Pipeline
+# NYC Mobility Intelligence
 
-This repository contains two related generations of a NYC Yellow Taxi data pipeline:
+[Explore the live dashboard](https://nyc-taxi.opik.net/) · [Architecture](airflow_pipeline/docs/NYC_V2_ARCHITECTURE.md) · [Engineering evidence](#validation-and-results)
 
-- **Legacy pipeline and dashboard:** Airflow, PySpark, Delta Lake, BigQuery and Streamlit. The original dashboard and supporting jobs remain in the repository.
-- **NYC V2 (in progress):** an AWS-first batch data platform using versioned S3 raw inputs, Airflow, PySpark/Delta Bronze–Silver–Gold processing, quality gates and read-only operational diagnostics. Redshift serving and an AI-assisted incident investigator are planned work, not deployed features.
+Explore historical taxi demand across New York City: where trips start and end,
+how demand changes over time, and how the underlying data is prepared and delivered.
 
-The two tracks share code but do not have the same verification status. In particular, passing isolated tests does not establish that the full AWS V2 DAG has run successfully end to end.
+The project also shows the engineering behind the dashboard — from versioned
+source files and data quality checks to reliable publication, recovery and deployment.
 
-## Verified milestones and current limits
+**7.8 million pickups · 92 days of certified data · 99.86% mapped to taxi zones**
 
-| Area | Evidence to date | Limit |
-| --- | --- | --- |
-| Versioned S3 raw ingestion | Object-version references, manifests, integrity checks and isolated tests | Does not imply a completed V2 production pipeline |
-| S3 to Delta Bronze | An isolated Airflow smoke run processed January 2024 NYC Yellow Taxi data: **2,964,624 rows**, **21 columns** | Local Spark compute and isolated Delta output; not an end-to-end main DAG run |
-| Bronze / Silver / Gold transformations | Transformation and quality-gate code with focused tests | Full V2 orchestration, Silver, Gold and serving integration remain unverified |
-| Run Evidence | Per-run V2 lifecycle records and read-only evidence/status adapters | Run-level status does not describe all task retries |
-| Task diagnostics | Read-only TaskInstance, TaskFail and attempt-log reference APIs; verified against a copied PostgreSQL 13 database | TaskInstance is a current snapshot, not a complete attempt history |
-| Incident Library (Unit 1C) | Pointer manifests, metadata hashes, private staging and scoped capture for three historical lifecycle-test runs | No published, independently verified or restorable incident snapshot yet |
-| Redshift | Intended V2 serving target | Not implemented or validated |
-| AI investigator, agents, Bedrock | Design and evaluation plan | Not implemented or validated |
+*August–October 2026 data release, captured on 23 December 2026.
+Source: [NYC Taxi & Limousine Commission](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page).
+This is historical trip data, not live taxi availability.*
 
-The isolated Bronze test and its limits are documented in [`airflow_pipeline/docs/nyc_v2_bronze_smoke_runtime.md`](airflow_pipeline/docs/nyc_v2_bronze_smoke_runtime.md). Incident preservation and agent evaluation are described in the Observability ADR and Agent Evaluation ADR under `airflow_pipeline/docs/`. Those documents distinguish proposed controls from implemented behavior.
+![NYC Mobility Explorer dashboard with trip metrics and certified data window](airflow_pipeline/docs/images/mobility-overview-2026-12-23.png)
 
-## Architecture
+**Project status:** V2.0 release candidate. The public serving application is deployed,
+and application deployment and rollback have been verified. Final live automated
+data refresh acceptance is still pending.
 
-```text
-NYC TLC monthly Parquet
-         |
-         v
-S3 raw object + VersionId + manifest
-         |
-         v
-Airflow-controlled ingestion -> Delta Bronze -> Silver -> Gold
-                                                |
-                                                v
-                                         Gold quality checks
-                                                |
-                                   planned Redshift serving
+## What you can explore
 
-Airflow Run Evidence ------+
-TaskInstance / TaskFail ---+--> read-only diagnostics
-Attempt log references ---+             |
-                                        v
-                            incident capture (in progress)
-                                        |
-                            verified snapshot + offline replay
-                                  (not yet delivered)
-                                        |
-                             read-only AI investigator
-                                  (not yet delivered)
-```
+- **Mobility Explorer:** compare pickup and dropoff demand by taxi zone, view
+  daily trends and replay historical demand at selected intervals.
+- **Operations Center:** inspect certified cache information, publication
+  history, recorded pipeline runs and documented recovery cases.
 
-The data plane is authoritative. A future AI investigator may explain evidence but must not change pipeline state, execute a recovery action, or override deterministic quality decisions.
+![Geographic demand by taxi zone](airflow_pipeline/docs/images/geographic-demand-2026-12-23.png)
 
-## Project layout
+The Operations Center makes the data release visible: the captured cache contains
+six Gold tables, seven Parquet files and 634,758 aggregate rows. The interface
+distinguishes historical certification evidence from current pipeline status.
 
-```text
-Projects/NYC-Taxi-Pipeline/
-  airflow_pipeline/
-    dags/                     Airflow DAGs; includes isolated test DAGs
-    scripts/                  Ingestion, transformations, control and diagnostics
-    scripts/diagnostics/      Read-only evidence and incident modules
-    tests/                    Unit and targeted integration tests
-    docs/                     Design decisions and verification notes
-    config/                   Local runtime configuration
-    data/                     Local outputs; mostly excluded from Git
-  streamlit_app/              Legacy BigQuery-backed dashboard
-  docker-compose*.yaml        Local Airflow and isolated test environments
-  (repository root)/.github/workflows/  Active GitHub Actions for this monorepo
-```
+<details>
+<summary>More product screenshots</summary>
 
-GitHub Actions must be created at the **monorepo root** `.github/workflows/`, not under this project folder. Historical workflow files under `Projects/NYC-Taxi-Pipeline/.github/workflows/` are not active GitHub Actions workflows.
+**Demand trends**
 
-The large `delta_medallion_pipeline.py` remains the existing compute implementation. Its eventual split should follow verified interfaces rather than precede the remaining end-to-end checks.
+![Daily pickup trends](airflow_pipeline/docs/images/demand-trends-2026-12-23.png)
 
-## Local development and verification
+**Historical demand replay**
 
-Developed on Windows with WSL Ubuntu, Python 3.11 and Docker. The Airflow runtime uses a container image with Airflow 2.8.1 and PostgreSQL 13 in the verified lifecycle-test environment. Your local WSL Python environment does not need to install Airflow for the focused incident tests.
+![Pickup demand playback](airflow_pipeline/docs/images/historical-demand-replay-2026-12-23.webp)
 
-Clone the monorepo and change into the project directory:
+**Certified cache**
+
+![Certified data and check status](airflow_pipeline/docs/images/operations-certified-cache-2026-12-23.webp)
+
+Quality gate evidence is unavailable in this captured view; current pipeline
+status is unknown.
+
+**Execution history**
+
+![Recorded pipeline runs](airflow_pipeline/docs/images/operations-execution-history-2026-12-23.webp)
+
+The historical 13 December snapshot contains six recorded runs, three publication
+events and two documented incidents, not a complete live execution inventory.
+
+**Publication and rollback**
+
+![Historical A to B to A publication sequence](airflow_pipeline/docs/images/operations-publication-history-2026-12-23.png)
+
+**Documented incidents**
+
+![Recorded COPY permission failure and interrupted rollback recovery](airflow_pipeline/docs/images/operations-documented-incidents-2026-12-23.webp)
+
+The historical publication sequence and recovery cases are described in the
+[Redshift acceptance report](airflow_pipeline/docs/nyc_v2_r45e_publication_acceptance.md).
+All product screenshots were captured on 23 December 2026.
+
+</details>
+
+## Engineering highlights
+
+| Design decision | Why it matters |
+| --- | --- |
+| Temporary Redshift and cached DuckDB serving | Dashboard queries do not require a continuously running cloud warehouse. |
+| Source-version discovery and a rolling three-month window | Unchanged inputs skip paid processing; changed inputs can be recomputed using existing quality checks. |
+| Immutable releases and atomic cache activation | A failed delivery does not require replacing the previous valid cache with partial data. |
+| Durable execution ownership and watermark recovery | An interrupted workflow can reconcile the exact candidate rather than blindly rerun it. |
+| Independent data and application releases | A failed application upgrade can restore the previous images without rolling back the active dataset. |
+
+## System architecture
+
+![Data path from NYC TLC through S3, Airflow, Spark and Redshift to the VPS dashboard](airflow_pipeline/docs/images/system-architecture.svg)
+
+The platform uses Airflow for orchestration, PySpark and Delta Lake for batch
+transformation, and temporary Redshift Serverless for reconciliation and
+publication. Certified Parquet is delivered to a Hetzner VPS, where FastAPI
+and DuckDB serve a Streamlit dashboard over HTTPS.
+
+Airflow owns the refresh lifecycle, including the reserved child run and delivery
+controller. The WSL execution host must be online for scheduling and cleanup.
+The VPS can serve its certified cache without the execution host or warehouse
+running.
+
+See [architecture and state ownership](airflow_pipeline/docs/NYC_V2_ARCHITECTURE.md)
+for transaction boundaries, deployment topology and trade-offs.
+
+## Data refresh and recovery
+
+![Refresh lifecycle from source discovery to safe activation and watermark commit](airflow_pipeline/docs/images/refresh-lifecycle.svg)
+
+Discovery checks for new or revised source files before admitting paid work.
+For an authorized changed window, the reserved Airflow child processes Bronze,
+Silver and Gold. The parent reconciles and certifies the release, verifies
+temporary resource cleanup and delivers the new cache.
+
+The warehouse predecessor and VPS cache predecessor are separate identities.
+The watermark advances only after verified delivery; cleanup and acknowledgment
+are required to release ownership. An unknown outcome blocks new work until
+the exact candidate is reconciled. This is a recoverable cross-host protocol,
+not a distributed atomic transaction.
+
+[Refresh contract](airflow_pipeline/docs/nyc_v2_refresh_execution.md) ·
+[Execution ownership](airflow_pipeline/docs/nyc_v2_execution_ownership.md) ·
+[Runtime authorization](airflow_pipeline/docs/nyc_v2_execution_authorization.md)
+
+## CI/CD and deployment
+
+![Controlled CI/CD with explicit approval, health checks and exact-image rollback](airflow_pipeline/docs/images/controlled-cd.svg)
+
+A normal push runs CI. Deployment requires owner approval for a green exact
+commit. The tested API and frontend images are published to GHCR using immutable
+registry digests, then deployed through the existing VPS release gateway.
+
+If a candidate fails, the gateway restores the previous images and verifies
+their health. A verified rollback still reports the candidate as failed.
+Application deployment does not trigger Airflow, Terraform or data publication.
+
+![Successful serving release in GitHub Actions on 23 December 2026](airflow_pipeline/docs/images/serving-deployment-2026-12-23.webp)
+
+[CI workflow](../../.github/workflows/nyc_v2_incident_tests.yml) ·
+[Release runbook](release/README.md) ·
+[Successful deployment](https://github.com/TuoYang263/Work-Project-Collections-on-Teko-ly/actions/runs/51322993363) ·
+[Verified rollback](https://github.com/TuoYang263/Work-Project-Collections-on-Teko-ly/actions/runs/51321485521)
+
+## Validation and results
+
+| Area | Verified evidence |
+| --- | --- |
+| Bronze ingestion | [Isolated January 2024 smoke run](airflow_pipeline/docs/nyc_v2_bronze_smoke_runtime.md): 2,964,624 rows, 21 columns. |
+| Redshift publication | [5 December acceptance](airflow_pipeline/docs/nyc_v2_r45e_publication_acceptance.md): real A/B publication, stale predecessor rejection, rollback and teardown. |
+| Serving | Public cached dashboard acceptance on 17 December; 23 December captures show 7,816,493 pickups across 92 days, with six Gold tables in the verified cache. |
+| Refresh lifecycle | Implementation and scoped offline CI; final live policy-bound refresh still requires acceptance. |
+| Application CI/CD | [Ordinary CI](https://github.com/TuoYang263/Work-Project-Collections-on-Teko-ly/actions/runs/51320234936), [failed candidate with verified rollback](https://github.com/TuoYang263/Work-Project-Collections-on-Teko-ly/actions/runs/51321485521), and [successful deployment](https://github.com/TuoYang263/Work-Project-Collections-on-Teko-ly/actions/runs/51322993363) on 23 December at commit `a65076bc`. |
+
+These checks cover different parts of the platform. Isolated smoke tests,
+historical publication results and application deployment do not establish a
+complete unattended end-to-end refresh or current site availability.
+See the [operations runbook](airflow_pipeline/docs/NYC_V2_OPERATIONS_RUNBOOK.md)
+for the remaining acceptance evidence.
+
+## Getting started
+
+Clone the project branch and run the offline application release contract tests:
 
 ```bash
-git clone https://github.com/TuoYang263/Work-Project-Collections-on-Teko-ly.git
+git clone --branch feature/nyc-v2 https://github.com/TuoYang263/Work-Project-Collections-on-Teko-ly.git
 cd Work-Project-Collections-on-Teko-ly/Projects/NYC-Taxi-Pipeline
+python3 -m unittest discover -s release -p 'test_*.py'
 ```
 
-The following checks require only Python and `pytest`; they do not start a DAG or contact AWS:
+These tests do not deploy, start Airflow or contact AWS. The
+[root CI workflow](../../.github/workflows/nyc_v2_incident_tests.yml) defines
+the dependency-specific test environments. Read the runbook before configuring
+a runtime or running cloud integration tests.
 
-```bash
-PYTHONPATH=airflow_pipeline python -m pytest -q \
-  airflow_pipeline/tests/test_incident_manifest.py \
-  airflow_pipeline/tests/test_incident_capture.py \
-  airflow_pipeline/tests/test_incident_staging.py \
-  airflow_pipeline/tests/test_incident_db_capture.py \
-  airflow_pipeline/tests/test_incident_log_capture.py
-```
+<details>
+<summary>Repository layout</summary>
 
-Tests involving real S3, Spark/Delta or Airflow/PostgreSQL runtime have separate prerequisites and may have operational costs. Read their test/runbook instructions before execution. Do not start the main medallion DAG as part of a documentation or code review.
+| Path | Contents |
+| --- | --- |
+| `airflow_pipeline/dags/` | Discovery, medallion and legacy/test DAGs |
+| `airflow_pipeline/scripts/` | Transformations, refresh control, publication, serving and diagnostics |
+| `airflow_pipeline/tests/` | Offline and targeted integration tests |
+| `airflow_pipeline/docs/` | Architecture, contracts, diagrams and evidence |
+| `infra/` | Cloud execution journal and temporary Redshift infrastructure |
+| `streamlit_app/v2/` | Mobility Explorer and Operations Center |
+| `release/` | Controlled application release CLI, gateway and tests |
+| `docker-compose*.yaml` | Development, runtime and serving configurations |
 
-## Local runtime and credentials
+The original Airflow/BigQuery pipeline and dashboard remain in the repository.
+The V2 runtime overlay and controlled release procedure are separate from
+the legacy jobs and Makefile publish targets.
 
-The Docker Compose files are **development configurations**, not a production security baseline. Review bound ports, default passwords, session keys, mounted directories and active services before exposing anything beyond localhost.
+</details>
 
-Never commit AWS login caches, cloud keys, `.env` files, private incident snapshots or original Airflow logs. In a deployed environment, replace local test credentials with managed identities and appropriately scoped roles. The current S3 and Delta smoke run has its own protected test storage and restart guidance in the runbook.
+## Documentation
 
-## Legacy dashboard
+- [Architecture and ownership](airflow_pipeline/docs/NYC_V2_ARCHITECTURE.md) — components, consistency and cost trade-offs.
+- [Operations runbook](airflow_pipeline/docs/NYC_V2_OPERATIONS_RUNBOOK.md) — recovery, credentials, resource cleanup and final acceptance.
+- [Gold quality contract](airflow_pipeline/docs/gold_quality_contract.md) — data validation.
+- [Redshift infrastructure](infra/redshift_serverless/README.md) and [cloud integration evidence](infra/redshift_serverless/redshift_cloud_integration_acceptance.md).
+- [Controlled serving releases](release/README.md) — image deployment, health checks and rollback.
+- [Diagram sources](airflow_pipeline/docs/diagrams/README.md) — editable Graphviz files and rendering commands.
 
-The original BigQuery-backed Streamlit dashboard remains in `streamlit_app/`. Its historical deployment URL, recorded in the older README, was:
+Earlier ADRs, research notes and milestone evidence are preserved under
+`airflow_pipeline/docs/`; they do not override the current implementation.
 
-https://nyc-taxi-dashboard-render.onrender.com
+## Limitations and next steps
 
-The link's present availability has not been verified as part of the NYC V2 architecture review. This dashboard is not evidence that Redshift serving or the AWS V2 main DAG has been deployed.
+The current setup is a portfolio-scale platform: one execution host and one
+serving VPS, with historical data and no high-availability guarantee.
+Final V2.0 acceptance includes live policy-bound refresh, credential renewal,
+cleanup and actual cost evidence, current regression and public HTTPS checks.
 
-## Before presenting the project
-
-- Distinguish **implemented and tested** components from planned architecture.
-- State whether a result came from a unit test, an isolated runtime check or a complete DAG run.
-- Describe the incident log artifacts as **bounded excerpts**, not full preserved logs.
-- Do not mark a historical incident `SNAPSHOT_VERIFIED` until publication, integrity verification, backup/restore and offline replay meet their acceptance checks.
-
-NYC Yellow Taxi data is published by the NYC Taxi & Limousine Commission (TLC).
+After V2.0 release, V2.1 will focus on structured observability, incident replay,
+a read-only AI investigator and bounded evaluation-driven improvement.
+These features are not part of the current deployment.
