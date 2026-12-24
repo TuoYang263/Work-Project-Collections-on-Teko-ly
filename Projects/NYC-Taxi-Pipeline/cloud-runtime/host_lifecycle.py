@@ -17,7 +17,7 @@ import time
 import urllib.request
 
 from lifecycle_window import window
-from runtime_guard import check_manifest, check_mount, stop_decision, MOUNT
+from runtime_guard import check_manifest, check_mount, stop_decision, MOUNT, check_cutover_receipt
 
 UTC = timezone.utc
 BUCKET = "nyc-v2-raw-438336772967-eu-central-1-an"
@@ -104,6 +104,11 @@ class Host:
         require(doc["instanceId"] == c["instance_id"] and doc["accountId"] == "438336772967"
                 and doc["region"] == "eu-central-1", "Wrong EC2 identity")
         check_mount(c["filesystem_uuid"], c["volume_id"])
+        receipt_path = private(c["cutover_receipt"])
+        raw = receipt_path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == c["cutover_receipt_sha256"],
+                "Cutover receipt differs from owner-approved digest")
+        check_cutover_receipt(json.loads(raw), c)
         self.release = Path(c["release_dir"])
         require(self.release.is_absolute() and self.release.resolve(strict=True) == self.release,
                 "Exact immutable release directory required")

@@ -24,6 +24,23 @@ HOST_FILES = (
 
 
 
+def check_cutover_receipt(receipt, config):
+    """Validate owner-reviewed historical transfer evidence, not live IAM proof."""
+    fields = {"schema", "writer", "instance_id", "volume_id", "filesystem_uuid",
+              "backup_manifest_sha256", "restore_evidence_sha256",
+              "fence_evidence_sha256", "approval_evidence_sha256"}
+    if not isinstance(receipt, dict) or set(receipt) != fields:
+        raise ValueError("Missing or unexpected cutover receipt fields")
+    if type(receipt["schema"]) is not int or receipt["schema"] != 1 or receipt["writer"] != "ec2":
+        raise ValueError("Cloud writer transfer not approved")
+    for key in ("instance_id", "volume_id", "filesystem_uuid"):
+        if not isinstance(receipt[key], str) or not receipt[key] or receipt[key] != config.get(key):
+            raise ValueError("Cutover target identity mismatch")
+    for key in fields - {"schema", "writer", "instance_id", "volume_id", "filesystem_uuid"}:
+        if not isinstance(receipt[key], str) or not re.fullmatch(r"[0-9a-f]{64}", receipt[key]):
+            raise ValueError("Invalid cutover evidence digest")
+
+
 def expected_interval(now):
     """Most recently completed daily 06:00 UTC data interval."""
     if now.tzinfo is None:
