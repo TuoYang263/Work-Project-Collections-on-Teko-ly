@@ -41,6 +41,27 @@ def check_cutover_receipt(receipt, config):
             raise ValueError("Invalid cutover evidence digest")
 
 
+def rollback_decision(*, cloud_fenced, cloud_write_status, original_restore_verified,
+                      latest_restore_verified, reconciled, no_pending_or_owner,
+                      vps_and_external_effects_verified):
+    """Operator planning gate only; inputs require independent live evidence.
+
+    Never grants permissions or starts a writer. UNKNOWN cannot reuse old state.
+    """
+    if cloud_fenced is not True:
+        return "BLOCK_CLOUD_WRITER"
+    if cloud_write_status not in ("NONE_PROVEN", "WRITTEN", "UNKNOWN"):
+        return "BLOCK_UNKNOWN_STATUS"
+    if no_pending_or_owner is not True or vps_and_external_effects_verified is not True:
+        return "RECONCILE_EXISTING_RECOVERY"
+    if cloud_write_status == "NONE_PROVEN":
+        return ("REVIEW_ORIGINAL_RESTORE" if original_restore_verified is True
+                else "BLOCK_ORIGINAL_RESTORE")
+    if reconciled is not True or latest_restore_verified is not True:
+        return "RECONCILE_LATEST_CLOUD"
+    return "REVIEW_LATEST_RESTORE"
+
+
 def expected_interval(now):
     """Most recently completed daily 06:00 UTC data interval."""
     if now.tzinfo is None:
