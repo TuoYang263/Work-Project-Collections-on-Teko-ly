@@ -5,12 +5,12 @@ region = eu-central-1
 region = eu-central-1
 role_arn = arn:aws:iam::438336772967:role/NYCV2RuntimeRole
 credential_source = Ec2InstanceMetadata
-role_session_name = nyc-v2-runtime
+role_session_name = nyc-v2-ec2-runtime
 duration_seconds = 3600
 
 [profile nyc-v2-deploy]
 region = eu-central-1
 role_arn = arn:aws:iam::438336772967:role/NYCV2TerraformDeployRole
 credential_source = Ec2InstanceMetadata
-role_session_name = nyc-v2-deploy
+role_session_name = nyc-v2-ec2-deploy
 duration_seconds = 3600

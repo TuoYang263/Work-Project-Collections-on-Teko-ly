@@ -7,11 +7,12 @@ terraform {
     }
   }
   backend "s3" {
-    bucket       = "nyc-v2-raw-438336772967-eu-central-1-an"
-    key          = "terraform-state/cloud-runtime/terraform.tfstate"
-    region       = "eu-central-1"
-    encrypt      = true
-    use_lockfile = true
+    bucket               = "nyc-v2-raw-438336772967-eu-central-1-an"
+    key                  = "terraform-state/cloud-runtime/terraform.tfstate"
+    workspace_key_prefix = "terraform-state/cloud-runtime/workspaces"
+    region               = "eu-central-1"
+    encrypt              = true
+    use_lockfile         = true
   }
 }
 provider "aws" {

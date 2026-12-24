@@ -43,10 +43,10 @@ MODULE_SHA256 = {
     "iam.tf": "947f32efdd690dce59a1872efef2518913429ccb6cb00c26f8b8dfdf59725d6a",
     "network.tf": "854fe8cc7414742dd6e51b118c3d4f02baf8e70d115d4537de9a172ca54b19b7",
     "outputs.tf": "c218cd39e6102cbcab7f38600c22596b0319bbeff8270f8797fcfffdbce8ca5d",
-    "providers.tf": "c8b4cd45f0f59cc588618172b4a91e32e4ac9fd80364edc6d84ca5c637a5d1b9",
+    "providers.tf": "ff38f1f57dd71e4106849164d61c4c8f262d4cd69e61a99d1f90966ceeb6bde6",
     "redshift.tf": "1930e915e1ca91dd9b88e0845f60b028d57acffb080e851c61d14ce0d1e12e7d",
     "security.tf": "ae16e40efcd8ea7e5dad32fe1ab2503dddc5c675fe0c71db57c56867ff3c95ce",
-    "variables.tf": "8dd123cfd22e9f3470216ac3d686c47cb240efe055f8c990ad9c8632a4b48736",
+    "variables.tf": "a31ffde75bfe85f0becc3e7a46abf7693f5bf91c5b09eafe80022cd8d89f730d",
     "versions.tf": "4e56da972290b93efc147ebb153da4a728553cead1ebe9324f199ad2921abe0d",
     ".terraform.lock.hcl": "ca9068030dd79a0b01eac42cd227eb03f8e4df5d9eca1580870c160d4fb6b6e9",
 }
@@ -377,6 +377,7 @@ class Terraform:
         )
         metadata = terraform_metadata_environment()
         if source_mode() == INSTANCE:
+            env["TF_VAR_deployment_session_name"] = "nyc-v2-ec2-terraform"
             # Cleanup may run after the admission preflight. Revalidate profile
             # shape without requiring a currently enabled paid-work policy.
             from scripts.refresh_runtime_preflight import validate_profiles
@@ -500,6 +501,9 @@ def provision(*, runtime, deploy, gate, bucket, release_id, checkpoint, module_p
         ),
         "Unexpected deployment role",
     )
+    if source_mode() == INSTANCE:
+        require(identity["Arn"] == f"arn:aws:sts::{ACCOUNT}:assumed-role/{DEPLOYMENT_ROLE}/nyc-v2-ec2-deploy",
+                "Unexpected EC2 deployment session")
     redshift = deploy.client("redshift-serverless", config=API_CONFIG)
     dynamodb = runtime.client("dynamodb", config=API_CONFIG)
     gate()

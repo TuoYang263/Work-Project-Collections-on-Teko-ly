@@ -21,6 +21,10 @@ variables {
 run "offline_candidate" {
   command = plan
   assert {
+    condition = aws_iam_role.source.permissions_boundary == "arn:aws:iam::438336772967:policy/NYCV2EC2SourceBoundary" && aws_iam_role.scheduler.permissions_boundary == "arn:aws:iam::438336772967:policy/NYCV2CloudWakeBoundary"
+    error_message = "Missing workload permissions boundary"
+  }
+  assert {
     condition     = aws_scheduler_schedule.wake.state == "DISABLED"
     error_message = "Initial wake must be disabled"
   }
@@ -45,6 +49,10 @@ run "offline_candidate" {
 # The local verifier builds this exact ZIP before running the mock plan.
 run "offline_watchdog_candidate" {
   command = plan
+  assert {
+    condition = aws_iam_role.watchdog[0].permissions_boundary == "arn:aws:iam::438336772967:policy/NYCV2CloudWatchdogBoundary"
+    error_message = "Missing watchdog permissions boundary"
+  }
   variables {
     watchdog_zip                 = "watchdog.zip"
     watchdog_alert_email         = "owner@example.invalid"

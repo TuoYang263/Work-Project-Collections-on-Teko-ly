@@ -1,7 +1,8 @@
 # The existing Runtime and TerraformDeploy role trust policies are NOT
 # managed here. An explicit, reviewed trust extension is a C4-C prerequisite.
 resource "aws_iam_role" "source" {
-  name = "NYCV2EC2SourceRole"
+  name                 = "NYCV2EC2SourceRole"
+  permissions_boundary = "arn:aws:iam::${local.account}:policy/NYCV2EC2SourceBoundary"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -29,10 +30,14 @@ resource "aws_iam_role_policy" "source" {
       {
         Effect = "Allow"
         Action = "sts:AssumeRole"
-        Resource = [
-          "arn:aws:iam::${local.account}:role/NYCV2RuntimeRole",
-          "arn:aws:iam::${local.account}:role/NYCV2TerraformDeployRole"
-        ]
+        Resource  = "arn:aws:iam::${local.account}:role/NYCV2RuntimeRole"
+        Condition = { StringEquals = { "sts:RoleSessionName" = "nyc-v2-ec2-runtime" } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = "sts:AssumeRole"
+        Resource  = "arn:aws:iam::${local.account}:role/NYCV2TerraformDeployRole"
+        Condition = { StringEquals = { "sts:RoleSessionName" = ["nyc-v2-ec2-deploy", "nyc-v2-ec2-terraform"] } }
       },
       {
         Effect   = "Allow"
@@ -59,7 +64,8 @@ resource "aws_iam_role_policy" "source" {
   })
 }
 resource "aws_iam_role" "scheduler" {
-  name = "NYCV2CloudWakeRole"
+  name                 = "NYCV2CloudWakeRole"
+  permissions_boundary = "arn:aws:iam::${local.account}:policy/NYCV2CloudWakeBoundary"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{

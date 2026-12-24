@@ -184,3 +184,14 @@ variable "approved_copy_workgroup_id" {
     error_message = "The approved workgroup ID must be a valid UUID."
   }
 }
+
+variable "deployment_session_name" {
+  description = "Distinguishes the bounded EC2 machine session from the existing caller."
+  type        = string
+  default     = "nyc-v2-terraform"
+  nullable    = false
+  validation {
+    condition     = contains(["nyc-v2-terraform", "nyc-v2-ec2-terraform"], var.deployment_session_name)
+    error_message = "Use a reviewed deployment session name."
+  }
+}

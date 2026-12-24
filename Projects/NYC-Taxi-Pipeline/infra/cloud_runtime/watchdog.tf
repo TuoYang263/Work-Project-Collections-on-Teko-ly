@@ -45,8 +45,9 @@ resource "aws_iam_role_policy" "heartbeat" {
   })
 }
 resource "aws_iam_role" "watchdog" {
-  count = local.watchdog ? 1 : 0
-  name  = local.watchdog_name
+  count                = local.watchdog ? 1 : 0
+  name                 = local.watchdog_name
+  permissions_boundary = "arn:aws:iam::${local.account}:policy/NYCV2CloudWatchdogBoundary"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "lambda.amazonaws.com" } }]

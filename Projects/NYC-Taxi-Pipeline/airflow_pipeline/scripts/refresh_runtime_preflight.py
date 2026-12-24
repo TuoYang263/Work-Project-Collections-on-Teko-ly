@@ -147,6 +147,13 @@ def validate_profiles(config_path, credentials_path, *, mode=EXTERNAL):
                 ),
                 "AWS role profile outside approved chain",
             )
+            if mode == INSTANCE:
+                expected_session = {
+                    RUNTIME_PROFILE: "nyc-v2-ec2-runtime",
+                    DEPLOY_PROFILE: "nyc-v2-ec2-deploy",
+                }[name]
+                require(values.get("role_session_name") == expected_session,
+                        "Unexpected EC2 role session name")
             if "duration_seconds" in values:
                 require(
                     values["duration_seconds"].isdigit()
@@ -287,6 +294,13 @@ def verify_live_identities():
                 ),
                 "AWS provider returned an unexpected role",
             )
+            if mode == INSTANCE:
+                expected_session = {
+                    RUNTIME_PROFILE: "nyc-v2-ec2-runtime",
+                    DEPLOY_PROFILE: "nyc-v2-ec2-deploy",
+                }[profile]
+                require(identity["Arn"] == f"arn:aws:sts::{ACCOUNT}:assumed-role/{role}/{expected_session}",
+                        "Unexpected EC2 role session identity")
         print(f"{profile}: STS identity and refreshable SDK provider verified")
 
 

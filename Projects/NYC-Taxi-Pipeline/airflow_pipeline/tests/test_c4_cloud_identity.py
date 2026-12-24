@@ -28,7 +28,7 @@ def test_cloud_preflight_checks_local_files_only(local_runtime, monkeypatch):
 
 @pytest.mark.parametrize("bad", [
     "disabled", "v1", "metadata_endpoint", "both_sources", "wrong_source",
-    "static_profile", "external_helper", "wrong_mode", "ambient",
+    "static_profile", "external_helper", "wrong_mode", "ambient", "legacy_session",
 ])
 def test_cloud_rejects_bad_identity(local_runtime, monkeypatch, bad):
     config, _ = cloud_config(local_runtime, monkeypatch)
@@ -46,6 +46,8 @@ def test_cloud_rejects_bad_identity(local_runtime, monkeypatch, bad):
         config.write_text(config.read_text().replace("[profile nyc-v2]\n", "[profile nyc-v2]\naws_access_key_id = fake\n"))
     elif bad == "external_helper":
         config.write_text(config.read_text().replace("[profile nyc-v2]\n", "[profile nyc-v2]\ncredential_process = /bin/false\n"))
+    elif bad == "legacy_session":
+        config.write_text(config.read_text().replace("nyc-v2-ec2-deploy", "nyc-v2-deploy"))
     elif bad == "wrong_mode":
         monkeypatch.setenv(identity.MODE_ENV, "auto")
     else:
@@ -117,4 +119,8 @@ def test_terraform_subprocess_has_only_selected_identity(local_runtime, monkeypa
     assert env["AWS_PROFILE"] == "nyc-v2"
     assert env["AWS_EC2_METADATA_DISABLED"] == ("false" if mode == identity.INSTANCE else "true")
     assert "AWS_ACCESS_KEY_ID" not in env and "TF_VAR_impostor" not in env
+    if mode == identity.INSTANCE:
+        assert env["TF_VAR_deployment_session_name"] == "nyc-v2-ec2-terraform"
+    else:
+        assert "TF_VAR_deployment_session_name" not in env
     assert (env.get("AWS_EC2_METADATA_V1_DISABLED") == "true") is (mode == identity.INSTANCE)
