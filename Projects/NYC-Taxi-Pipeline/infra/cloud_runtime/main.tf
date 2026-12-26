@@ -40,7 +40,7 @@ resource "aws_instance" "runtime" {
   instance_type                        = "m7a.xlarge"
   subnet_id                            = var.public_subnet_id
   vpc_security_group_ids               = [aws_security_group.runtime.id]
-  associate_public_ip_address          = true
+  associate_public_ip_address          = false
   iam_instance_profile                 = aws_iam_instance_profile.source.name
   disable_api_termination              = true
   instance_initiated_shutdown_behavior = "stop"
@@ -66,6 +66,24 @@ resource "aws_instance" "runtime" {
       condition     = data.aws_subnet.selected.vpc_id == local.vpc && data.aws_ami.selected.architecture == "x86_64"
       error_message = "Runtime must use reviewed Frankfurt VPC and x86_64 AMI."
     }
+  }
+}
+# Stable egress identity for the existing restricted VPS SSH allowlist.
+# No inbound security-group rules or runtime address-management permissions.
+resource "aws_eip" "runtime" {
+  domain               = "vpc"
+  network_border_group = "eu-central-1"
+  tags                 = merge(local.tags, { Name = "nyc-v2-runtime-eip" })
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+resource "aws_eip_association" "runtime" {
+  allocation_id       = aws_eip.runtime.id
+  instance_id         = aws_instance.runtime.id
+  allow_reassociation = false
+  lifecycle {
+    prevent_destroy = true
   }
 }
 resource "aws_ebs_volume" "data" {
@@ -115,5 +133,13 @@ output "runtime_identity" {
     instance_id    = aws_instance.runtime.id
     data_volume_id = aws_ebs_volume.data.id
     source_role    = aws_iam_role.source.name
+  }
+}
+# Separate operator-facing network identity; existing runtime_identity contract stays unchanged.
+output "runtime_delivery_network" {
+  value = {
+    public_ipv4    = aws_eip.runtime.public_ip
+    allocation_id  = aws_eip.runtime.id
+    association_id = aws_eip_association.runtime.id
   }
 }

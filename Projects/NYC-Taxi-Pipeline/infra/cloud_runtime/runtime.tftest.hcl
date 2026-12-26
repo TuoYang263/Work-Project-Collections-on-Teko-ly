@@ -33,6 +33,22 @@ run "offline_candidate" {
     error_message = "Unexpected compute or deletion boundary"
   }
   assert {
+    condition     = !aws_instance.runtime.associate_public_ip_address
+    error_message = "Runtime must not receive an additional ephemeral public IPv4."
+  }
+  assert {
+    condition     = aws_eip.runtime.domain == "vpc" && aws_eip.runtime.network_border_group == "eu-central-1" && aws_eip.runtime.tags.Project == "nyc-v2-cloud-runtime" && aws_eip.runtime.tags.Lifecycle == "persistent-runtime" && aws_eip.runtime.tags.Name == "nyc-v2-runtime-eip"
+    error_message = "Fixed IPv4 must be the one tagged regional runtime address."
+  }
+  assert {
+    condition     = !aws_eip_association.runtime.allow_reassociation
+    error_message = "Do not request EIP reassociation."
+  }
+  assert {
+    condition     = aws_vpc_security_group_egress_rule.vps.cidr_ipv4 == var.serving_ipv4_cidr && aws_vpc_security_group_egress_rule.vps.from_port == var.delivery_port && aws_vpc_security_group_egress_rule.vps.to_port == var.delivery_port
+    error_message = "SSH egress must remain restricted to the reviewed VPS /32 and port."
+  }
+  assert {
     condition     = aws_instance.runtime.metadata_options[0].http_tokens == "required" && aws_instance.runtime.metadata_options[0].http_protocol_ipv6 == "disabled"
     error_message = "IMDSv2 only"
   }
