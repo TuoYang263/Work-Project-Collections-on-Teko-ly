@@ -62,6 +62,11 @@ resource "aws_instance" "runtime" {
   tags = merge(local.tags, { Name = "nyc-v2-runtime" })
   lifecycle {
     prevent_destroy = true
+
+    # Provider reads an attached EIP as a public-IP association.
+    # Preserve false on creation; reconcile this field after creation.
+    ignore_changes = [associate_public_ip_address]
+
     precondition {
       condition     = data.aws_subnet.selected.vpc_id == local.vpc && data.aws_ami.selected.architecture == "x86_64"
       error_message = "Runtime must use reviewed Frankfurt VPC and x86_64 AMI."
